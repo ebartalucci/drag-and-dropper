@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "drag-and-dropper"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+vasp    = ["pymatgen>=2024.1"]
+lammps  = ["ovito>=3.9"]
+viz     = ["matplotlib>=3.7"]
+dev     = ["pytest", "pytest-cov", "ruff", "mypy"]
+all     = ["mychemlib[vasp,lammps,viz,dev]"]
