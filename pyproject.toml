@@ -1,16 +1,21 @@
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+[tool.hatch.build.targets.wheel]
+packages = ["d2d"]
 
 [project]
-name = "drag-and-dropper"
+name = "d2d"
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.9"
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-vasp    = ["pymatgen>=2024.1"]
-lammps  = ["ovito>=3.9"]
-viz     = ["matplotlib>=3.7"]
-dev     = ["pytest", "pytest-cov", "ruff", "mypy"]
-all     = ["mychemlib[vasp,lammps,viz,dev]"]
+viz    = ["matplotlib>=3.7"]
+extra  = ["scipy>=1.11", "pandas>=2.0"]
+dev    = ["pytest", "ruff", "mypy"]
+all    = ["mychemlib[viz,extra,dev]"]
+
+# this makes `d2d --version` work as a CLI command if you want it
+[project.scripts]
+mychemlib = "mychemlib.cli:main"
