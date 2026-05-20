@@ -13,12 +13,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import numpy as np
+from enum import Enum, auto
+
+import logging
+log = logging.getLogger(__name__)
 
 from .structure import Structure
 
 @dataclass
 class ElectronicStructure:
-
     structure: Structure                        # structure associated to Electronic properties
 
     energy: float                               # total energy in eV
@@ -30,8 +33,9 @@ class ElectronicStructure:
     n_electrons: int | None = None
     n_bands: int | None = None
     k_points: int | None = None
+    spin_type: "SpinType | None" = None         # Define calculation type, colinear, noncolinear, SOC
 
-    converged: bool                             # whether the electronic structure is converged
+    converged: bool      | None = None          # whether the electronic structure is converged
 
     nmr_shieldings: np.ndarray | None = None    # NMR shielding tensors per nucleus, (N, 3) 
     dipole_moments: np.ndarray | None = None    # Dipole moment vectors (N, 3)
@@ -39,21 +43,42 @@ class ElectronicStructure:
     band_structure: "BandStructure | None" = None
     dos: "DensityOfStates | None" = None
 
+    chiral_descriptors: "ChiralDescriptors | None" = None
+
     properties: dict = field(default_factory=dict) # additional properties to catch on the fly
     metadata: dict = field(default_factory=dict) # additional metadata, e.g.functional, basis set ecc
 
     # here some code
 
+class SpinType(Enum):
+    NONSPINPOLARIZED = auto()
+    SPINPOLARIZED = auto()
+    NONCOLLINEAR = auto()
+
+@dataclass
+class ChiralDescriptors:
+    rashba_coeff_cbm: float | None = None      # Rashba spin splitting for CBM 
+    rashba_coeff_vbm: float | None = None      # Rashba spin splitting for VBM 
+    k_rashba_cbm: float | None = None          # k-space offset for CBM Rashba splitting
+    k_rashba_vbm: float | None = None          # k-space offset for VBM Rashba splitting
+
+    octahedral_tilt_angle: float | None = None   # Octahedral tilt angle, in degrees
+    bond_angle_variance: float | None = None     # Variance of bond angles, as a measure of distortion
+    #....
+
+    metadata: dict = field(default_factory=dict) # additional metadata
 
 @dataclass
 class BandStructure:
-    
     k_points: np.ndarray                     # (Nk, 3) 
+    k_distances: np.ndarray  | None = None   # (Nk, ) distance along the k-path in reciprocal space
+    k_labels: dict[int, str] | None = None   # k-point index → high-symmetry label, e.g. {0: "Γ", 10: "X"}
     eigenvalues: np.ndarray                  # (Nspin, Nk, Nband)
     weights: np.ndarray | None = None        # (Nk, )
     occupations: np.ndarray | None = None    # (Nspin, Nk, N_bands)
     fermi_level: float | None = None         # Fermi energy in eV
-    labels: dict[int, str] | None = None     # k-point index → high-symmetry label, e.g. {0: "Γ", 10: "X"}
+    
+    segment_breaks: list[int] = field(default_factory=list) # indices where the k-path segments break, for plotting
 
     @property
     def n_spins(self) -> int:
@@ -66,14 +91,103 @@ class BandStructure:
     @property
     def n_bands(self) -> int:
         return self.eigenvalues.shape[2]
-        
+    
+    @property
+    def shift_to_fermi(self) -> "BandStructure":
+        if self.fermi_level is None:
+            raise ValueError('Fermi energy not set, band structure will not be shifted')
+        return BandStructure(
+            k_points=self.k_points.copy(),
+            eigenvalues=self.eigenvalues - self.fermi_level,
+            weights=self.weights.copy() if self.weights is not None else None,
+            occupations=self.occupations.copy() if self.occupations is not None else None,
+            fermi_level=0.0,
+            k_labels=self.k_labels.copy() if self.k_labels is not None else None,
+        )
+
+
+    def build_kpath(self, recip_lattice: np.ndarray) -> tuple[np.ndarray, list[int]]:
+        """
+        Select zero-weight k-points and compute their cumulative Cartesian distance
+        along the path.
+
+        Cartesian reciprocal coords: k_cart = k_frac @ recip_lattice
+        (recip_lattice rows = reciprocal vectors)
+        reciprocal lattice comes from core/structure.py and is passed through from
+        core/electronic.py -> @class:ElectronicStructure
+
+        Returns
+        -------
+        mask       : boolean array over all k-points
+        seg_breaks : list of k-path indices that start a new segment (jump in path)
+        """
+        mask = self.weights == 0.0
+        if not np.any(mask):
+            # No zero-weight kpoints → assume all are band-structure kpoints
+            log.warning("No zero-weight k-points found; using all k-points.")
+            mask = np.ones(len(self.weights), dtype=bool)
+
+        kpts_sel  = self.k_points[mask]                        # (Nk0, 3)
+        kpts_cart = kpts_sel @ ElectronicStructure.structure.reciprocal_lattice                  # (Nk0, 3)
+
+        dists = np.zeros(len(kpts_cart))
+        seg_breaks = [0]
+
+        for i in range(1, len(kpts_cart)):
+            step = np.linalg.norm(kpts_cart[i] - kpts_cart[i - 1])
+            dists[i] = dists[i - 1] + step
+            # A segment break occurs when the step is much larger than typical,
+            # or zero (same point repeated = line-mode boundary)
+            if step < 1e-8:
+                seg_breaks.append(i)
+
+        self.k_distances = dists   # store on self
+        self.segment_breaks = seg_breaks # store on self for later use in plotting
+        return mask    # caller only needs this
+
+
+    def build_label_positions(self, k_labels, mask, kpath_dist):
+        """
+        Map high-symmetry labels (global k-index, label) onto kpath_dist positions.
+        Merge consecutive labels at the same position into "X|Y".
+
+        Returns
+        -------
+        tick_positions : list of floats
+        tick_labels    : list of strings
+        """
+        # Convert global indices to zero-weight indices
+        global_to_local = {}
+        local_idx = 0
+        for gi, m in enumerate(mask):
+            if m:
+                global_to_local[gi] = local_idx
+                local_idx += 1
+
+        raw = {}   # dist → label
+        for gi, lbl in self.k_labels:
+            if gi in global_to_local:
+                li   = global_to_local[gi]
+                dist = self.k_distances[li]
+                if dist in raw:
+                    raw[dist] = raw[dist] + "|" + lbl
+                else:
+                    raw[dist] = lbl
+
+        if not raw:
+            return [], []
+
+        tick_positions = sorted(raw.keys())
+        tick_labels    = [raw[p] for p in tick_positions]
+        return tick_positions, tick_labels
+
 
 @dataclass
 class DensityOfStates:
     energies: np.ndarray                    # (N_dos,) in eV
     total: np.ndarray                       # (Nspin, N_dos) density of states in states/eV
     projected: dict                         # (Nspin, N_dos) projected partial DOS 
-    fermi_energy: float | None      
+    fermi_energy: float | None = None       # Fermi energy in eV      
 
     @property
     def n_spin(self) -> int:
@@ -81,7 +195,7 @@ class DensityOfStates:
     
     def shift_to_fermi(self) -> "DensityOfStates":
         if self.fermi_energy is None:
-            raise ValueError('Fermi energy not set')
+            raise ValueError('Fermi energy not set, DOS will not be shifted')
         return DensityOfStates(
             energies=self.energies - self.fermi_energy,
             total=self.total.copy(),

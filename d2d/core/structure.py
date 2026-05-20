@@ -20,6 +20,7 @@ class Structure:
     positions: np.ndarray               # (N, 3) in Angstrom
     cell: np.ndarray | None = None      # (3, 3) in Angstrom, default None for non-periodic systems
     pbc: tuple[bool, bool, bool] = (False, False, False)  # periodic boundary conditions in x, y, z
+    reciprocal_lattice: np.ndarray | None = None   # (3,3), rows = reciprocal vectors in 1/Å
 
     charge: int = 0                     # total charge of the system
     multiplicity: int = 1               # spin multiplicity (2S+1)
@@ -32,8 +33,10 @@ class Structure:
 
     metadata: dict = field(default_factory=dict) # additional metadata, catch extra stuff
 
+    # check post initialization 
     def __post_init__(self):
         self.positions = np.asarray(self.positions, dtype=float)
+        
         if self.cell is not None:
             self.cell = np.asarray(self.cell, dtype=float)
             
@@ -52,6 +55,13 @@ class Structure:
         if self.cell is None or not any(self.pbc):
             return self.positions
         else:
-            return self.positions @ self.cell
+            return (self.positions.T @ self.cell).T # matrix multiplication
 
-    # continue here for conversion funcitons
+    @property
+    def to_fractional(self):
+        if self.cell is None or not any(self.pbc):
+            return self.positions
+        else:
+            return (self.positions.T @ np.linalg.inv(self.cell)).T
+
+    # continue here for conversion functions
