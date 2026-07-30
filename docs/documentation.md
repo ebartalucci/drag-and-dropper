@@ -1,16 +1,15 @@
 # Drag-and-dropper
 ## Library to perform post analysis of DFT calculations using common codes
-> Author: Ettore Bartalucci \
+> Authors: Ettore Bartalucci, Evan Vasey, Alice Piantavigna \
 > Affiliation: EPFL Lausanne \
 
 
 
-### VASP:
-- OUTCAR
-- EIGENVAL
-- PROCAR
-- vasprun.xml
-- KPOINTS
+## Band Structure
+
+### VASP
+### CP2K
+
 
 
 
