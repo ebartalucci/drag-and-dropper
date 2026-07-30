@@ -25,7 +25,7 @@ The goal is to be able to plot all the major/available thermodynamic properties.
 * Files: thermo.out
 * Values: T, Pot., Kin., Vol., lattice params, Time, Pressure, etc. (N) where N is the number of steps where the value was printed
 ### GROMACS
-* Files: .edr
+* Files: .edr or .xvg
 * Values: T, Pot., Kin., Vol., lattice params, Time, Pressure, etc. (N) where N is the number of steps where the value was printed
 ### CP2K
 * Files: .ener, .cell
