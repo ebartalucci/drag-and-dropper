@@ -23,6 +23,9 @@
 ### LAMMPS
 * Files: thermo.out
 * Values: T, Pot., Kin., Vol., lattice params, Time, Pressure, etc. (N) where N is the number of steps where the value was printed
+### GROMACS
+* Files: .edr
+* Values: T, Pot., Kin., Vol., lattice params, Time, Pressure, etc. (N) where N is the number of steps where the value was printed
 ### CP2K
 * Files: .ener, .cell
 * Values: T, Pot., Kin., Vol., lattice params (N) where N is the number of steps where the value was printed
