@@ -1,16 +1,21 @@
 """
-Parser: LAMMPS
+Parsers for LAMMPS output files.
 
-Reads thermodynamic output from a LAMMPS run.
+Readers, each taking the exact path of one file:
+    read_thermo -- the thermodynamic output of a run, from the log file and,
+                   when there is one, a ``fix print`` file
 
 The column names are always taken from the log file, from the header line
 printed directly above the thermo values, so they are available whether or
-not the run also wrote a thermo file.  The values themselves can be taken
-either from the same log file or from a separate ``fix print`` file such as
-the ``thermo.out`` produced by::
+not the run also wrote a thermo file.  The values themselves come either from
+the same log file or from a separate ``fix print`` file such as the
+``thermo.out`` produced by::
 
     fix thermo_print all print ${out_freq} "$(step) $(time) ..." &
         file thermo.out screen no title "# step time ..."
+
+Core data structures, called through `parsers.parse`:
+    thermodynamics -- from the 'log' file, or from 'log' plus 'thermo'
 """
 from __future__ import annotations
 
@@ -20,7 +25,6 @@ import warnings
 import numpy as np
 
 from ..core.thermodynamics import Thermodynamics
-from .registry import detector, find, pick, register
 
 
 # What the thermo numbers mean depends entirely on the ``units`` command of
@@ -99,7 +103,6 @@ _INTERLEAVED_PREFIXES = ("WARNING", "SHAKE", "Ewald", "PPPM", "Bond ", "Angle ")
 def read_thermo(
     log_path: str | Path,
     thermo_path: str | Path | None = None,
-    source: str = "log",
 ) -> dict[str, np.ndarray]:
     """
     Parse the thermodynamic output of a LAMMPS run.
@@ -107,17 +110,12 @@ def read_thermo(
     Parameters
     ----------
     log_path
-        Path to the LAMMPS log file, or to the directory containing it (in
-        which case ``log.lammps`` is assumed).  The column names are always
-        read from this file.
+        Path to the LAMMPS log file.  The column names and the unit style are
+        always read from this file.
     thermo_path
-        Path to a ``fix print`` output file, or to the directory containing
-        it (in which case ``thermo.out`` is assumed).  Only used when
-        ``source="thermo"``; if left as None it defaults to ``thermo.out``
-        next to the log file.
-    source
-        ``"log"`` to read the values from the log file itself, ``"thermo"``
-        to read them from ``thermo_path``.
+        Path to a ``fix print`` output file.  When given, the values are read
+        from there instead of from the log; the log is then used for the
+        column names alone.
 
     Returns
     -------
@@ -139,28 +137,16 @@ def read_thermo(
     All blocks are concatenated and a row is dropped when its step equals the
     step of the row immediately before it, so the step axis stays monotonic.
     """
-    if source not in ("log", "thermo"):
-        raise ValueError(f"source must be 'log' or 'thermo', got {source!r}")
-
     log_path = Path(log_path)
-    if log_path.is_dir():
-        log_path = log_path / "log.lammps"
-    if not log_path.exists():
-        raise FileNotFoundError(f"Cannot find LAMMPS log file at: {log_path}")
-
     lines = log_path.read_text(errors="replace").splitlines()
-    columns, values = _parse_log(lines, log_path, header_only=(source == "thermo"))
+
+    columns, values = _parse_log(
+        lines, log_path, header_only=thermo_path is not None
+    )
     unit_style = _read_unit_style(lines, log_path)
 
-    if source == "thermo":
-        if thermo_path is None:
-            thermo_path = log_path.parent / "thermo.out"
-        thermo_path = Path(thermo_path)
-        if thermo_path.is_dir():
-            thermo_path = thermo_path / "thermo.out"
-        if not thermo_path.exists():
-            raise FileNotFoundError(f"Cannot find thermo file at: {thermo_path}")
-        values = _parse_thermo_values(thermo_path, columns)
+    if thermo_path is not None:
+        values = _parse_thermo_values(Path(thermo_path), columns)
 
     values = _drop_repeated_steps(values, columns)
 
@@ -172,9 +158,9 @@ def read_thermo(
 
     data["units"] = dict(_UNIT_STYLES[unit_style])
     data["metadata"] = {
-        "source": str(log_path),
+        "source": str(thermo_path if thermo_path is not None else log_path),
         "code": "LAMMPS",
-        "file_type": source,
+        "file_type": "thermo" if thermo_path is not None else "log",
         "unit_style": unit_style,
         "columns": list(columns),
         "n_frames": len(values),
@@ -366,21 +352,23 @@ _THERMO_MAP = {
 }
 
 
-@register(software="lammps", produces="thermodynamics", patterns=("log.*", "*.log"))
-def _thermodynamics_from_log(files, **options) -> Thermodynamics:
-    """Build Thermodynamics from a LAMMPS log, or from its thermo file."""
-    log_path = pick(files, "log.*", "*.log")
-    thermo_path = options.pop("thermo_path", None) or pick(files, "thermo.out")
+def thermodynamics(log, thermo=None, *, convert_units: bool = True) -> Thermodynamics:
+    """
+    Build a Thermodynamics out of a LAMMPS run.
 
-    raw = read_thermo(log_path, thermo_path=thermo_path, **options)
+    Files
+    -----
+    log
+        The log file, e.g. 'log.lammps'.  It carries the column names and the
+        ``units`` style, so it is needed either way.
+    thermo
+        A ``fix print`` file, e.g. 'thermo.out'.  Optional: given, the values
+        come from it rather than from the log, which is what one wants when
+        the log was thinned out or the fix printed more often.
+    """
+    raw = read_thermo(log, thermo_path=thermo)
     series = {k: v for k, v in raw.items() if k not in ("units", "metadata")}
 
     return Thermodynamics.from_series(
-        series, _THERMO_MAP, raw["units"], raw["metadata"]
+        series, _THERMO_MAP, raw["units"], raw["metadata"], convert_units
     )
-
-
-@detector("lammps")
-def _looks_like_lammps(files) -> bool:
-    """A LAMMPS run is recognised by its log file."""
-    return bool(find(files, "log.lammps", "log.*"))

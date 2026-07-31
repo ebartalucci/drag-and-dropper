@@ -3,11 +3,14 @@ Plotter: thermodynamics
 
 Plots any quantity of an MD run against any other, whatever code produced it:
 the parsing layer hands over a Thermodynamics in canonical units, so the same
-call works in a CP2K, LAMMPS or GROMACS folder::
+call works for a CP2K, LAMMPS or GROMACS run::
 
-    plot_thermo("potential")                      # in the run folder
-    plot_thermo(["potential", "temperature"], "tests/data/cp2k")
-    plot_thermo("pressure", x="step", output_file="p.png")
+    plot_thermo("potential", {"ener": "run-1.ener"}, "cp2k")
+    plot_thermo(["potential", "temperature"], {"xvg": "energy.xvg"}, "gromacs")
+    plot_thermo("pressure", thermo, x="step", output_file="p.png")
+
+The last form takes an already parsed Thermodynamics, which is what to use
+when something else has already done the parsing.
 """
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from ..parsers import parse
 
 def plot_thermo(
     quantity="potential",
-    files=".",
+    data=None,
     software: str | None = None,
     x: str = "time",
     output_file=None,
@@ -35,11 +38,12 @@ def plot_thermo(
         What to plot: a name ('potential', 'pe', 'temperature', ...) or a
         list of them, one panel each. Anything the run printed works, the
         code-specific columns included.
-    files
-        Run folder, file, or glob, as accepted by `parse`. An already parsed
-        Thermodynamics can be passed here too.
+    data
+        Either a Thermodynamics that is already parsed, or the {role: path}
+        mapping to parse, in which case `software` says which code wrote it.
     software
-        Code that wrote the files; guessed from them when left as None.
+        Code that wrote the files, e.g. 'cp2k'. Needed when `data` is a
+        mapping of files rather than a parsed Thermodynamics.
     x
         Quantity on the x axis, usually 'time' or 'step'.
     output_file
@@ -47,16 +51,22 @@ def plot_thermo(
     title
         Figure title; a description of the run is used when left as None.
     **options
-        Passed on to `parse`, e.g. ``source="thermo"`` for LAMMPS.
+        Passed on to `parse`, e.g. ``convert_units=False``.
 
     Returns
     -------
     The matplotlib Figure, so a caller can keep styling it.
     """
-    if isinstance(files, Thermodynamics):
-        thermo = files
+    if isinstance(data, Thermodynamics):
+        thermo = data
+    elif software is None:
+        raise ValueError(
+            "say which code wrote these files, e.g. "
+            "plot_thermo('potential', {'ener': 'run-1.ener'}, 'cp2k'), "
+            "or pass an already parsed Thermodynamics"
+        )
     else:
-        thermo = parse(software, "thermodynamics", files, **options)
+        thermo = parse(software, "thermodynamics", data, **options)
 
     names = [quantity] if isinstance(quantity, str) else list(quantity)
 

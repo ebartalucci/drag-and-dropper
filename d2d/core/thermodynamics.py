@@ -70,13 +70,14 @@ class Thermodynamics:
         table: dict[str, tuple[str | None, str | None]],
         units: dict[str, str],
         metadata: dict | None = None,
+        convert_units: bool = True,
     ) -> "Thermodynamics":
         """
         Build from the named columns a parser read out of a file.
 
-        This is what a parser builder calls: it says which of its columns is
-        which canonical quantity and in what unit, and gets back a filled,
-        unit-normalised Thermodynamics.
+        This is what a parser calls: it says which of its columns is which
+        canonical quantity and in what unit, and gets back a filled
+        Thermodynamics.
 
         Parameters
         ----------
@@ -91,23 +92,33 @@ class Thermodynamics:
             A dimension left out, or given an empty unit, is not converted.
         metadata
             Copied onto the returned object.
+        convert_units
+            True (default) converts every column to the canonical unit of its
+            dimension. False keeps the code's own numbers, and `.units` then
+            records the code's own units.
         """
         fields, extra, out_units = {}, {}, {}
 
         for name, values in series.items():
             target, dimension = table.get(name, (None, None))
-            unit = units.get(dimension) if dimension else None
-            values = convert(values, unit, dimension) if unit else np.asarray(values)
+            unit = (units.get(dimension) or "") if dimension else ""
+
+            if unit and convert_units:
+                values = convert(values, unit, dimension)
+                unit = canonical_unit(dimension)
+            else:
+                values = np.asarray(values)
 
             if target is None:
                 extra[name] = values
             else:
                 fields[target] = values
-            out_units[target or name] = canonical_unit(dimension) if unit else ""
+            out_units[target or name] = unit
 
-        return cls(
-            **fields, extra=extra, units=out_units, metadata=dict(metadata or {})
-        )
+        metadata = dict(metadata or {})
+        metadata["units"] = "canonical" if convert_units else "native"
+
+        return cls(**fields, extra=extra, units=out_units, metadata=metadata)
 
     def __len__(self):
         for name in self.available():

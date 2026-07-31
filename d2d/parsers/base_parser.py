@@ -1,36 +1,46 @@
 """
 Entry point of the parsing layer.
 
-`parse` is the only function the rest of the package needs: given a code, a
-core data structure and some files, it returns that data structure filled and
-in canonical units. Which parser runs is decided by the registry, so a plotter
-written against `parse` works for every code that has a parser::
+`parse` is the only function the rest of the package needs. Everything is
+explicit: which code wrote the files, which core data structure to fill, and
+exactly which file plays which role::
 
-    thermo = parse("cp2k", "thermodynamics", ".")
-    thermo = parse("lammps", "thermodynamics", ".")
-    thermo = parse(files=".")                        # code detected from the folder
+    parse("cp2k",    "thermodynamics", {"ener": "run-1.ener"})
+    parse("gromacs", "thermodynamics", {"xvg": "energy.xvg"})
+    parse("lammps",  "thermodynamics", {"log": "log.lammps",
+                                        "thermo": "thermo.out"})
 
-    plt.plot(thermo.get("time"), thermo.get("potential"))
+Nothing here looks at a folder, sniffs a file or guesses a code: finding the
+files and deciding which role each one plays happens before `parse` is called.
+`file_roles` says which roles a given parser wants, so whatever does that
+resolution can ask instead of hard-coding it.
+
+Each parser is a function taking one path per role, doing nothing but calling
+the reader for that file format and mapping the dict it returns onto the
+fields of the core data structure, converting units on the way unless
+``convert_units=False``.
 """
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
-from . import registry
+from . import cp2k, gromacs, lammps
 
-# What a user may write instead of the name of the core data structure.
-_STRUCTURE_ALIASES = {
-    "thermo": "thermodynamics",
-    "thermodynamic": "thermodynamics",
-    "energy": "thermodynamics",
-    "energies": "thermodynamics",
+# (software, data structure) -> the function that builds it.
+# Adding a code means writing that function and adding one line here.
+PARSERS = {
+    ("cp2k", "thermodynamics"): cp2k.thermodynamics,
+    ("gromacs", "thermodynamics"): gromacs.thermodynamics,
+    ("lammps", "thermodynamics"): lammps.thermodynamics,
 }
 
 
 def parse(
-    software: str | None = None,
-    data_structure: str = "thermodynamics",
-    files=".",
+    software: str,
+    data_structure: str,
+    files: dict[str, str | Path],
+    convert_units: bool = True,
     **options,
 ):
     """
@@ -39,73 +49,147 @@ def parse(
     Parameters
     ----------
     software
-        Name of the code, e.g. 'cp2k'. Case does not matter. Left as None it
-        is guessed from the files, which is what makes calling the same
-        plotter inside a cp2k folder and inside a lammps folder work.
+        Name of the code, e.g. 'cp2k'. Case does not matter.
     data_structure
-        Which core structure to fill, e.g. 'thermodynamics' (or 'energy').
+        Which core structure to fill, e.g. 'thermodynamics'.
     files
-        A file, a directory, a glob, a bare extension such as '.ener', or a
-        list of any of those. Defaults to the current directory.
+        Role -> exact path, e.g. ``{"log": "run/log.lammps"}``. The role says
+        what the file is for, which is what lets a parser needing several
+        files tell them apart. `file_roles` lists the roles a parser takes.
+    convert_units
+        True (default) converts every quantity to the canonical unit of its
+        dimension (see core.units). False leaves the numbers as the code
+        wrote them, with `.units` recording the code's own units.
     **options
-        Passed on to the underlying reader, e.g. ``source="thermo"`` for
-        LAMMPS or ``dedupe_restarts=False`` for CP2K.
+        Parser-specific options, e.g. ``dedupe_restarts=False`` for CP2K.
 
     Returns
     -------
-    The filled core data structure, in canonical units.
+    The filled core data structure.
     """
-    paths = expand(files)
-    software = registry.detect(paths) if software is None else software.strip().lower()
-
-    wanted = data_structure.strip().lower()
-    wanted = _STRUCTURE_ALIASES.get(wanted, wanted)
-
-    route = registry.resolve(software, wanted, paths)
-    return route.build(paths, **options)
+    key = _key(software, data_structure)
+    build = PARSERS[key]
+    paths = check_files(files, key)
+    return build(**paths, convert_units=convert_units, **options)
 
 
 def available(software: str | None = None) -> dict[str, list[str]]:
+    """What can be parsed: {code: [data structures it can build]}."""
+    codes = sorted({code for code, _ in PARSERS})
+    if software is not None:
+        codes = [software.strip().lower()]
+    return {
+        code: sorted(produces for c, produces in PARSERS if c == code)
+        for code in codes
+    }
+
+
+def file_roles(software: str, data_structure: str) -> dict[str, bool]:
     """
-    What can be parsed: {code: [data structures it can build]}.
+    The roles a parser takes: {role: is it required}.
 
-    Handy for a menu, and for telling a user what they can ask for when the
-    thing they asked for is not there yet.
+    Whatever decides which file is which asks here rather than repeating the
+    parser's expectations::
+
+        file_roles("lammps", "thermodynamics")  # {'log': True, 'thermo': False}
     """
-    if software is None:
-        return registry.catalogue()
-    name = software.strip().lower()
-    return {name: registry.produced_by(name)}
+    return _roles(PARSERS[_key(software, data_structure)])
 
 
-def expand(files) -> list[Path]:
+def check_files(
+    files: dict[str, str | Path], key: tuple[str, str]
+) -> dict[str, Path]:
     """
-    Turn whatever the user passed into a plain list of existing files.
+    Validate a {role: path} mapping against the parser named by `key`.
 
-    Accepts a path, a directory (all the files inside it), a glob, a bare
-    extension like '.ener' (all such files in the current directory), or a
-    list mixing those.
+    Returns the same mapping with the paths as `Path`, having checked that
+    every role is one the parser knows, that the required ones are there, and
+    that the files exist. Optional roles given as None are dropped, so a
+    caller can pass a role it did not find without special-casing it.
     """
-    if isinstance(files, (str, Path)):
-        files = [files]
+    software, data_structure = key
+    wanted = _roles(PARSERS[key])
 
-    found: list[Path] = []
-    for item in files:
-        path = Path(item)
-        text = str(item)
+    if not isinstance(files, dict):
+        raise TypeError(
+            f"files must be a dict of role -> path, e.g. "
+            f"{{{_example(wanted)}}}; got {type(files).__name__}"
+        )
 
+    unknown = sorted(set(files) - set(wanted))
+    if unknown:
+        raise LookupError(
+            f"{software} {data_structure} takes no file called "
+            f"{', '.join(repr(u) for u in unknown)}; its roles are "
+            f"{', '.join(_described(wanted))}"
+        )
+
+    paths = {}
+    for role, required in wanted.items():
+        path = files.get(role)
+        if path is None:
+            if required:
+                raise LookupError(
+                    f"{software} {data_structure} needs the {role!r} file; "
+                    f"call it as parse({software!r}, {data_structure!r}, "
+                    f"{{{_example(wanted)}}})"
+                )
+            continue
+
+        path = Path(path)
         if path.is_dir():
-            found += [p for p in sorted(path.iterdir()) if p.is_file()]
-        elif path.exists():
-            found.append(path)
-        elif text.startswith(".") and "/" not in text:
-            found += sorted(Path.cwd().glob(f"*{text}"))
-        elif any(c in text for c in "*?["):
-            found += sorted(Path.cwd().glob(text))
-        else:
-            raise FileNotFoundError(f"no such file or directory: {item}")
+            raise IsADirectoryError(
+                f"the {role!r} file of a {software} run must be a file, "
+                f"{path} is a directory"
+            )
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"the {role!r} file of this {software} run is not there: {path}"
+            )
+        paths[role] = path
 
-    unique = list(dict.fromkeys(found))
-    if not unique:
-        raise FileNotFoundError(f"no files found for: {files}")
-    return unique
+    return paths
+
+
+def _key(software: str, data_structure: str) -> tuple[str, str]:
+    """The PARSERS key, or an error naming what does exist."""
+    key = (software.strip().lower(), data_structure.strip().lower())
+    if key in PARSERS:
+        return key
+
+    code, wanted = key
+    built = available().get(code)
+    if built is None:
+        raise LookupError(
+            f"no parser for {code!r}; there is one for "
+            f"{', '.join(sorted(available()))}"
+        )
+    raise LookupError(
+        f"{code} has no {wanted!r} parser; it can build: {', '.join(built)}"
+    )
+
+
+def _roles(build) -> dict[str, bool]:
+    """
+    A parser's file roles, {role: is it required}, from its signature.
+
+    A parser declares its files as ordinary parameters and its options as
+    keyword-only ones, so the signature is the single place a role is named::
+
+        def thermodynamics(log, thermo=None, *, convert_units=True):
+    """
+    return {
+        name: parameter.default is inspect.Parameter.empty
+        for name, parameter in inspect.signature(build).parameters.items()
+        if parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    }
+
+
+def _described(roles: dict[str, bool]) -> list[str]:
+    return [role if required else f"{role} (optional)"
+            for role, required in roles.items()]
+
+
+def _example(roles: dict[str, bool]) -> str:
+    return ", ".join(f'"{role}": ...' for role, required in roles.items()
+                     if required)

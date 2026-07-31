@@ -1,13 +1,16 @@
 """
 Parsers for CP2K output files.
 
-Currently supported:
+Readers, each taking the exact path of one file:
     read_cell  -- *.cell  files written by MOTION%PRINT%CELL   (NPT box evolution)
     read_ener  -- *.ener  files written by MOTION%PRINT%ENERGY (MD energetics)
 
 Both files are plain column-formatted text with a single '#' header line.
 CP2K *appends* to them when a run is restarted, so the same step can appear
 more than once; see `dedupe_restarts` below.
+
+Core data structures, called through `parsers.parse`:
+    thermodynamics -- from the 'ener' file
 """
 from __future__ import annotations
 
@@ -16,7 +19,6 @@ import re
 import numpy as np
 
 from ..core.thermodynamics import Thermodynamics
-from .registry import detector, find, pick, register
 
 # CP2K native units for these two files
 _CELL_UNITS = {"time": "fs", "cell": "Angstrom", "volume": "Angstrom^3"}
@@ -31,8 +33,7 @@ def read_cell(path: str | Path, dedupe_restarts: bool = True) -> dict:
     Parameters
     ----------
     path
-        Path to the '.cell' file. A directory may also be given, in which case
-        a unique '*.cell' file inside it is used.
+        Path to the '.cell' file.
     dedupe_restarts
         If True (default), keep only the last occurrence of each step and sort
         by step. CP2K appends to the file on restart, which duplicates the
@@ -53,7 +54,7 @@ def read_cell(path: str | Path, dedupe_restarts: bool = True) -> dict:
         'units'   : dict
         'metadata': dict
     """
-    path = _resolve(path, "cell")
+    path = Path(path)
     columns, data = _read_table(path)
 
     if data.shape[1] < 12:
@@ -89,8 +90,7 @@ def read_ener(path: str | Path, dedupe_restarts: bool = True) -> dict:
     Parameters
     ----------
     path
-        Path to the '.ener' file. A directory may also be given, in which case
-        a unique '*.ener' file inside it is used.
+        Path to the '.ener' file.
     dedupe_restarts
         See `read_cell`.
 
@@ -108,7 +108,7 @@ def read_ener(path: str | Path, dedupe_restarts: bool = True) -> dict:
         'units'       : dict
         'metadata'    : dict
     """
-    path = _resolve(path, "ener")
+    path = Path(path)
     columns, data = _read_table(path)
 
     if data.shape[1] < 7:
@@ -149,14 +149,22 @@ _ENER_MAP = {
 }
 
 
-@register(software="cp2k", produces="thermodynamics", patterns=("*.ener",))
-def _thermodynamics_from_ener(files, **options) -> Thermodynamics:
-    """Build Thermodynamics from a CP2K '.ener' file."""
-    raw = read_ener(pick(files, "*.ener"), **options)
+def thermodynamics(
+    ener, *, convert_units: bool = True, dedupe_restarts: bool = True
+) -> Thermodynamics:
+    """
+    Build a Thermodynamics out of a CP2K run.
+
+    Files
+    -----
+    ener
+        The '.ener' file written by MOTION%PRINT%ENERGY.
+    """
+    raw = read_ener(ener, dedupe_restarts=dedupe_restarts)
     series = {name: raw[name] for name in _ENER_MAP}
 
     thermo = Thermodynamics.from_series(
-        series, _ENER_MAP, raw["units"], raw["metadata"]
+        series, _ENER_MAP, raw["units"], raw["metadata"], convert_units
     )
     # CP2K prints the conserved quantity but not the total energy; for an MD
     # run the two differ by whatever the thermostat took out or put in.
@@ -165,33 +173,6 @@ def _thermodynamics_from_ener(files, **options) -> Thermodynamics:
     # wall time is not a physical quantity of the run, so it is kept as printed
     thermo.units["used_time"] = _ENER_UNITS["used_time"]
     return thermo
-
-
-@detector("cp2k")
-def _looks_like_cp2k(files) -> bool:
-    """A CP2K run is recognised by the files MOTION%PRINT writes."""
-    return bool(find(files, "*.ener", "*.cell"))
-
-
-def _resolve(path: str | Path, suffix: str) -> Path:
-    """Accept a file path, or a directory holding a unique '*.<suffix>' file."""
-    path = Path(path)
-
-    if path.is_dir():
-        matches = sorted(path.glob(f"*.{suffix}"))
-        if not matches:
-            raise FileNotFoundError(f"No '*.{suffix}' file found in: {path}")
-        if len(matches) > 1:
-            names = ", ".join(m.name for m in matches)
-            raise ValueError(
-                f"Multiple '*.{suffix}' files in {path} ({names}); "
-                f"pass the file path explicitly"
-            )
-        return matches[0]
-
-    if not path.exists():
-        raise FileNotFoundError(f"Cannot find CP2K .{suffix} file at: {path}")
-    return path
 
 
 def _read_table(path: Path) -> tuple[list[str], np.ndarray]:

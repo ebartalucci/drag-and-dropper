@@ -1,7 +1,7 @@
 """
 Parsers for GROMACS output files.
 
-Currently supported:
+Readers, each taking the exact path of one file:
     read_xvg -- *.xvg files written by the gmx analysis tools (gmx energy,
                 gmx rms, gmx density, ...)
 
@@ -10,6 +10,9 @@ metadata: '#' lines hold the provenance written by gmx, '@' lines hold the
 plotting commands, and the column labels live in the '@ s<n> legend "..."'
 commands.  A '&' line separates one dataset from the next in the tools that
 write more than one.
+
+Core data structures, called through `parsers.parse`:
+    thermodynamics -- from an '.xvg' file written by 'gmx energy'
 """
 from __future__ import annotations
 
@@ -20,7 +23,6 @@ import warnings
 import numpy as np
 
 from ..core.thermodynamics import Thermodynamics
-from .registry import detector, find, pick, register
 
 _XAXIS_RE = re.compile(r'^@\s*xaxis\s+label\s+"(.*)"\s*$')
 _YAXIS_RE = re.compile(r'^@\s*yaxis\s+label\s+"(.*)"\s*$')
@@ -41,8 +43,7 @@ def read_xvg(path: str | Path) -> dict:
     Parameters
     ----------
     path
-        Path to the '.xvg' file. A directory may also be given, in which case
-        a unique '*.xvg' file inside it is used.
+        Path to the '.xvg' file.
 
     Returns
     -------
@@ -69,7 +70,7 @@ def read_xvg(path: str | Path) -> dict:
     line. Every dataset is returned in ``metadata['datasets']``; 'x', 'y' and
     'data' describe the first one, and a warning is issued.
     """
-    path = _resolve(path, "xvg")
+    path = Path(path)
 
     comments, commands, blocks = _read_sections(path)
     labels = _parse_commands(commands)
@@ -114,27 +115,6 @@ def read_xvg(path: str | Path) -> dict:
             "datasets": datasets,
         },
     }
-
-
-def _resolve(path: str | Path, suffix: str) -> Path:
-    """Accept a file path, or a directory holding a unique '*.<suffix>' file."""
-    path = Path(path)
-
-    if path.is_dir():
-        matches = sorted(path.glob(f"*.{suffix}"))
-        if not matches:
-            raise FileNotFoundError(f"No '*.{suffix}' file found in: {path}")
-        if len(matches) > 1:
-            names = ", ".join(m.name for m in matches)
-            raise ValueError(
-                f"Multiple '*.{suffix}' files in {path} ({names}); "
-                f"pass the file path explicitly"
-            )
-        return matches[0]
-
-    if not path.exists():
-        raise FileNotFoundError(f"Cannot find GROMACS .{suffix} file at: {path}")
-    return path
 
 
 def _read_sections(path: Path) -> tuple[list[str], list[str], list[list[str]]]:
@@ -299,10 +279,16 @@ def _legend_entry(legend: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-@register(software="gromacs", produces="thermodynamics", patterns=("*.xvg",))
-def _thermodynamics_from_xvg(files, **options) -> Thermodynamics:
-    """Build Thermodynamics from an '.xvg' file written by 'gmx energy'."""
-    raw = read_xvg(pick(files, "*.xvg"), **options)
+def thermodynamics(xvg, *, convert_units: bool = True) -> Thermodynamics:
+    """
+    Build a Thermodynamics out of a GROMACS run.
+
+    Files
+    -----
+    xvg
+        The '.xvg' file written by 'gmx energy'.
+    """
+    raw = read_xvg(xvg)
 
     # The first column is time for 'gmx energy', but not for every gmx tool.
     x_is_time = raw["xlabel"].strip().lower().startswith("time")
@@ -313,10 +299,6 @@ def _thermodynamics_from_xvg(files, **options) -> Thermodynamics:
     table[x_name] = ("time", "time") if x_is_time else (None, None)
 
     units = dict(_GROMACS_UNITS, time=raw["units"]["x"] or _GROMACS_UNITS["time"])
-    return Thermodynamics.from_series(series, table, units, raw["metadata"])
-
-
-@detector("gromacs")
-def _looks_like_gromacs(files) -> bool:
-    """A GROMACS run is recognised by the files gmx writes."""
-    return bool(find(files, "*.xvg", "*.edr", "*.tpr"))
+    return Thermodynamics.from_series(
+        series, table, units, raw["metadata"], convert_units
+    )
