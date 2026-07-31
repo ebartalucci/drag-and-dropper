@@ -15,6 +15,9 @@ from pathlib import Path
 import re
 import numpy as np
 
+from ..core.thermodynamics import Thermodynamics
+from .registry import detector, find, pick, register
+
 # CP2K native units for these two files
 _CELL_UNITS = {"time": "fs", "cell": "Angstrom", "volume": "Angstrom^3"}
 _ENER_UNITS = {"time": "fs", "energy": "Hartree", "temperature": "K",
@@ -130,6 +133,44 @@ def read_ener(path: str | Path, dedupe_restarts: bool = True) -> dict:
         "metadata": {"source": str(path), "code": "CP2K", "file_type": "ener",
                      "n_frames": len(data)},
     }
+
+
+# --- core data structures -------------------------------------------------
+
+# .ener column -> (Thermodynamics field or None, dimension or None)
+_ENER_MAP = {
+    "step": ("step", None),
+    "time": ("time", "time"),
+    "kinetic": ("kinetic", "energy"),
+    "temperature": ("temperature", "temperature"),
+    "potential": ("potential", "energy"),
+    "conserved": ("conserved", "energy"),
+    "used_time": (None, None),
+}
+
+
+@register(software="cp2k", produces="thermodynamics", patterns=("*.ener",))
+def _thermodynamics_from_ener(files, **options) -> Thermodynamics:
+    """Build Thermodynamics from a CP2K '.ener' file."""
+    raw = read_ener(pick(files, "*.ener"), **options)
+    series = {name: raw[name] for name in _ENER_MAP}
+
+    thermo = Thermodynamics.from_series(
+        series, _ENER_MAP, raw["units"], raw["metadata"]
+    )
+    # CP2K prints the conserved quantity but not the total energy; for an MD
+    # run the two differ by whatever the thermostat took out or put in.
+    thermo.total = thermo.kinetic + thermo.potential
+    thermo.units["total"] = thermo.units["potential"]
+    # wall time is not a physical quantity of the run, so it is kept as printed
+    thermo.units["used_time"] = _ENER_UNITS["used_time"]
+    return thermo
+
+
+@detector("cp2k")
+def _looks_like_cp2k(files) -> bool:
+    """A CP2K run is recognised by the files MOTION%PRINT writes."""
+    return bool(find(files, "*.ener", "*.cell"))
 
 
 def _resolve(path: str | Path, suffix: str) -> Path:

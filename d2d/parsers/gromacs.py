@@ -19,6 +19,9 @@ import warnings
 
 import numpy as np
 
+from ..core.thermodynamics import Thermodynamics
+from .registry import detector, find, pick, register
+
 _XAXIS_RE = re.compile(r'^@\s*xaxis\s+label\s+"(.*)"\s*$')
 _YAXIS_RE = re.compile(r'^@\s*yaxis\s+label\s+"(.*)"\s*$')
 _TITLE_RE = re.compile(r'^@\s*title\s+"(.*)"\s*$')
@@ -240,3 +243,80 @@ def _command_line(comments: list[str]) -> str:
             if i + 1 < len(comments):
                 return comments[i + 1]
     return ""
+
+
+# --- core data structures -------------------------------------------------
+
+# GROMACS units are fixed by the code, not by the input, so unlike LAMMPS
+# there is nothing to read out of the file.
+_GROMACS_UNITS = {
+    "energy": "kJ/mol",
+    "time": "ps",
+    "temperature": "K",
+    "pressure": "bar",
+    "length": "nm",
+    "volume": "nm^3",
+    "density": "kg/m^3",
+}
+
+# '@ s<n> legend' text, lowercased -> (Thermodynamics field or None, dimension)
+_LEGEND_MAP = {
+    "potential": ("potential", "energy"),
+    "kinetic en.": ("kinetic", "energy"),
+    "total energy": ("total", "energy"),
+    "conserved en.": ("conserved", "energy"),
+    "temperature": ("temperature", "temperature"),
+    "pressure": ("pressure", "pressure"),
+    "volume": ("volume", "volume"),
+    "density": ("density", "density"),
+    "enthalpy": (None, "energy"),
+    "box-x": (None, "length"),
+    "box-y": (None, "length"),
+    "box-z": (None, "length"),
+    "pres. dc.": (None, "pressure"),
+    "constr. rmsd": (None, None),
+}
+
+# Energy terms gmx names freely ('LJ (SR)', 'Coulomb-14', 'Proper Dih.', ...);
+# these prefixes catch them without listing every force field term.
+_ENERGY_PREFIXES = (
+    "lj", "coulomb", "disper", "bond", "angle", "dih", "improper", "position",
+    "dihedral", "buck", "recip",
+)
+
+
+def _legend_entry(legend: str) -> tuple[str | None, str | None]:
+    """What a '@ s<n> legend' column is, from its text."""
+    name = legend.strip().lower()
+    if name in _LEGEND_MAP:
+        return _LEGEND_MAP[name]
+    if name.startswith("t-"):        # a thermostat group, 'T-GRA'
+        return None, "temperature"
+    if name.startswith("lamb"):      # a lambda column of a FEP run
+        return None, None
+    if name.startswith(_ENERGY_PREFIXES):
+        return None, "energy"
+    return None, None
+
+
+@register(software="gromacs", produces="thermodynamics", patterns=("*.xvg",))
+def _thermodynamics_from_xvg(files, **options) -> Thermodynamics:
+    """Build Thermodynamics from an '.xvg' file written by 'gmx energy'."""
+    raw = read_xvg(pick(files, "*.xvg"), **options)
+
+    # The first column is time for 'gmx energy', but not for every gmx tool.
+    x_is_time = raw["xlabel"].strip().lower().startswith("time")
+    x_name = "time" if x_is_time else (raw["xlabel"] or "x")
+
+    series = {x_name: raw["x"], **raw["series"]}
+    table = {name: _legend_entry(name) for name in raw["series"]}
+    table[x_name] = ("time", "time") if x_is_time else (None, None)
+
+    units = dict(_GROMACS_UNITS, time=raw["units"]["x"] or _GROMACS_UNITS["time"])
+    return Thermodynamics.from_series(series, table, units, raw["metadata"])
+
+
+@detector("gromacs")
+def _looks_like_gromacs(files) -> bool:
+    """A GROMACS run is recognised by the files gmx writes."""
+    return bool(find(files, "*.xvg", "*.edr", "*.tpr"))

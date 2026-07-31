@@ -19,6 +19,55 @@ import warnings
 
 import numpy as np
 
+from ..core.thermodynamics import Thermodynamics
+from .registry import detector, find, pick, register
+
+
+# What the thermo numbers mean depends entirely on the ``units`` command of
+# the input deck: an energy is kcal/mol under 'real' but eV under 'metal', and
+# nothing at all under 'lj'.  The style is echoed in the log, so it is read
+# from there; these are the units LAMMPS documents for each style.
+_UNIT_STYLES = {
+    "lj": {},  # dimensionless
+    "real": {
+        "energy": "kcal/mol",
+        "time": "fs",
+        "temperature": "K",
+        "pressure": "atm",
+        "length": "Angstrom",
+        "volume": "Angstrom^3",
+        "density": "g/cm^3",
+    },
+    "metal": {
+        "energy": "eV",
+        "time": "ps",
+        "temperature": "K",
+        "pressure": "bar",
+        "length": "Angstrom",
+        "volume": "Angstrom^3",
+        "density": "g/cm^3",
+    },
+    "electron": {
+        "energy": "Hartree",
+        "time": "fs",
+        "temperature": "K",
+        "pressure": "Pa",
+        "length": "Bohr",
+        "volume": "Bohr^3",
+    },
+    "si": {
+        "energy": "J",
+        "time": "s",
+        "temperature": "K",
+        "pressure": "Pa",
+        "length": "m",
+        "volume": "m^3",
+        "density": "kg/m^3",
+    },
+}
+
+# LAMMPS' own default when the input deck says nothing.
+_DEFAULT_UNIT_STYLE = "lj"
 
 # The log table uses pretty column titles ("PotEng") where a fix print title
 # normally carries the thermo_style keyword ("pe").  Only the names that
@@ -72,10 +121,16 @@ def read_thermo(
 
     Returns
     -------
-    dict[str, np.ndarray]
+    dict
         One 1D array per thermo column, keyed by the thermo_style keyword
         (``"step"``, ``"temp"``, ``"pe"``, ...).  All arrays have the same
         length; ``"step"`` is integer typed when the values are integral.
+        Alongside them:
+
+        'units'    : dict  physical dimension -> unit, from the ``units``
+                           command echoed in the log.  Empty for the 'lj'
+                           style, which is dimensionless.
+        'metadata' : dict  includes 'unit_style', the style itself.
 
     Notes
     -----
@@ -95,6 +150,7 @@ def read_thermo(
 
     lines = log_path.read_text(errors="replace").splitlines()
     columns, values = _parse_log(lines, log_path, header_only=(source == "thermo"))
+    unit_style = _read_unit_style(lines, log_path)
 
     if source == "thermo":
         if thermo_path is None:
@@ -113,7 +169,45 @@ def read_thermo(
         step = data["step"]
         if np.all(np.isfinite(step)) and np.all(step == np.floor(step)):
             data["step"] = step.astype(np.int64)
+
+    data["units"] = dict(_UNIT_STYLES[unit_style])
+    data["metadata"] = {
+        "source": str(log_path),
+        "code": "LAMMPS",
+        "file_type": source,
+        "unit_style": unit_style,
+        "columns": list(columns),
+        "n_frames": len(values),
+    }
     return data
+
+
+def _read_unit_style(lines: list[str], log_path: Path) -> str:
+    """
+    The style set by the ``units`` command echoed in the log.
+
+    Without it the thermo numbers cannot be converted, since the same column
+    means kcal/mol under 'real' and eV under 'metal'.
+    """
+    for line in lines:
+        tokens = line.split()
+        if len(tokens) >= 2 and tokens[0] == "units":
+            style = tokens[1].lower()
+            if style in _UNIT_STYLES:
+                return style
+            warnings.warn(
+                f"{log_path}: unit style {style!r} is not known here; "
+                f"values are left in their original units.",
+                stacklevel=3,
+            )
+            return "lj"
+
+    warnings.warn(
+        f"{log_path}: no 'units' command found; assuming LAMMPS' default "
+        f"'{_DEFAULT_UNIT_STYLE}' style, whose values are dimensionless.",
+        stacklevel=3,
+    )
+    return _DEFAULT_UNIT_STYLE
 
 
 def _normalise(name: str) -> str:
@@ -225,3 +319,68 @@ def _drop_repeated_steps(values: np.ndarray, columns: list[str]) -> np.ndarray:
     keep = np.ones(len(step), dtype=bool)
     keep[1:] = step[1:] != step[:-1]
     return values[keep]
+
+
+# --- core data structures -------------------------------------------------
+
+# thermo_style keyword -> (Thermodynamics field or None, dimension or None).
+# A keyword mapped to None is kept under its own name in Thermodynamics.extra;
+# one missing altogether is kept too, but left in the units LAMMPS wrote it in.
+_THERMO_MAP = {
+    "step": ("step", None),
+    "elapsed": (None, None),
+    "time": ("time", "time"),
+    "temp": ("temperature", "temperature"),
+    "press": ("pressure", "pressure"),
+    "vol": ("volume", "volume"),
+    "density": ("density", "density"),
+    "pe": ("potential", "energy"),
+    "ke": ("kinetic", "energy"),
+    "etotal": ("total", "energy"),
+    "enthalpy": (None, "energy"),
+    "ebond": (None, "energy"),
+    "eangle": (None, "energy"),
+    "edihed": (None, "energy"),
+    "eimp": (None, "energy"),
+    "evdwl": (None, "energy"),
+    "ecoul": (None, "energy"),
+    "elong": (None, "energy"),
+    "etail": (None, "energy"),
+    "epair": (None, "energy"),
+    "emol": (None, "energy"),
+    "lx": (None, "length"),
+    "ly": (None, "length"),
+    "lz": (None, "length"),
+    "xlo": (None, "length"),
+    "xhi": (None, "length"),
+    "ylo": (None, "length"),
+    "yhi": (None, "length"),
+    "zlo": (None, "length"),
+    "zhi": (None, "length"),
+    "pxx": (None, "pressure"),
+    "pyy": (None, "pressure"),
+    "pzz": (None, "pressure"),
+    "pxy": (None, "pressure"),
+    "pxz": (None, "pressure"),
+    "pyz": (None, "pressure"),
+}
+
+
+@register(software="lammps", produces="thermodynamics", patterns=("log.*", "*.log"))
+def _thermodynamics_from_log(files, **options) -> Thermodynamics:
+    """Build Thermodynamics from a LAMMPS log, or from its thermo file."""
+    log_path = pick(files, "log.*", "*.log")
+    thermo_path = options.pop("thermo_path", None) or pick(files, "thermo.out")
+
+    raw = read_thermo(log_path, thermo_path=thermo_path, **options)
+    series = {k: v for k, v in raw.items() if k not in ("units", "metadata")}
+
+    return Thermodynamics.from_series(
+        series, _THERMO_MAP, raw["units"], raw["metadata"]
+    )
+
+
+@detector("lammps")
+def _looks_like_lammps(files) -> bool:
+    """A LAMMPS run is recognised by its log file."""
+    return bool(find(files, "log.lammps", "log.*"))
