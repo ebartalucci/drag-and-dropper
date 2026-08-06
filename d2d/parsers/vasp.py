@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from d2d.core.electronic import Structure, ElectronicStructure, SpinType, BandStructure
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -215,13 +217,57 @@ def _parse_spin_type(root) -> SpinType:
 
 
 def _parse_structure(root) -> tuple[list, np.ndarray, np.ndarray]:
-    """Returns species, positions, cell from finalpos."""
-    ...
+    """Returns species, cartesian positions (Å), and cell (3,3, Å) from finalpos."""
+    species = []
+    for atominfo in root.iter("atominfo"):
+        for arr in atominfo.findall("array"):
+            if arr.get("name") == "atoms":
+                for rc in arr.find("set").findall("rc"):
+                    species.append(rc.find("c").text.strip())
+        if species:
+            break
+
+    cell = None
+    positions_frac = []
+    for struct in root.iter("structure"):
+        if struct.get("name") == "finalpos":
+            for v in struct.find("crystal").findall("varray"):
+                if v.get("name") == "basis":
+                    cell = np.array([_text_to_floats(row.text) for row in v.findall("v")])
+            pos_varray = struct.find("varray")   # direct child, holds fractional positions
+            positions_frac = [_text_to_floats(row.text) for row in pos_varray.findall("v")]
+            break
+
+    positions_frac = np.array(positions_frac)
+    positions = positions_frac @ cell if cell is not None else positions_frac
+    return species, positions, cell
+
 
 def _parse_total_energy(root) -> float:
-    ...
+    """Return the total free energy (e_fr_energy) of the final ionic step, in eV."""
+    energy = 0.0
+    for calc in root.iter("calculation"):
+        for en in calc.findall("energy"):
+            for i in en.findall("i"):
+                if i.get("name") == "e_fr_energy":
+                    energy = float(i.text)
+    return energy
+
 
 def _parse_converged(root) -> bool:
-    ...
+    """Best-effort check: the final ionic step's SCF loop finished before
+    hitting the NELM electronic-step limit."""
+    nelm = None
+    for params in root.iter("parameters"):
+        for i in params.iter("i"):
+            if i.get("name") == "NELM":
+                nelm = int(i.text)
+
+    calculations = list(root.iter("calculation"))
+    if nelm is None or not calculations:
+        return True
+
+    n_scsteps = len(calculations[-1].findall("scstep"))
+    return n_scsteps < nelm
 
 

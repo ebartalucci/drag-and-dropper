@@ -70,15 +70,18 @@ class ChiralDescriptors:
 
 @dataclass
 class BandStructure:
-    k_points: np.ndarray                     # (Nk, 3) 
-    k_distances: np.ndarray  | None = None   # (Nk, ) distance along the k-path in reciprocal space
-    k_labels: dict[int, str] | None = None   # k-point index → high-symmetry label, e.g. {0: "Γ", 10: "X"}
+    k_points: np.ndarray                     # (Nk, 3)
     eigenvalues: np.ndarray                  # (Nspin, Nk, Nband)
     weights: np.ndarray | None = None        # (Nk, )
     occupations: np.ndarray | None = None    # (Nspin, Nk, N_bands)
     fermi_level: float | None = None         # Fermi energy in eV
-    
+    k_distances: np.ndarray  | None = None   # (Nk, ) distance along the k-path in reciprocal space
+    k_labels: dict[int, str] | None = None   # k-point index → high-symmetry label, e.g. {0: "Γ", 10: "X"}
+
     segment_breaks: list[int] = field(default_factory=list) # indices where the k-path segments break, for plotting
+    path_mask: np.ndarray | None = None      # (Nk, ) boolean, True for k-points on the plotted band path
+    tick_positions: list[float] = field(default_factory=list) # x positions of high-symmetry ticks
+    tick_labels: list[str] = field(default_factory=list)      # labels for tick_positions
 
     @property
     def n_spins(self) -> int:
@@ -128,7 +131,7 @@ class BandStructure:
             mask = np.ones(len(self.weights), dtype=bool)
 
         kpts_sel  = self.k_points[mask]                        # (Nk0, 3)
-        kpts_cart = kpts_sel @ ElectronicStructure.structure.reciprocal_lattice                  # (Nk0, 3)
+        kpts_cart = kpts_sel @ recip_lattice                     # (Nk0, 3)
 
         dists = np.zeros(len(kpts_cart))
         seg_breaks = [0]
@@ -143,6 +146,7 @@ class BandStructure:
 
         self.k_distances = dists   # store on self
         self.segment_breaks = seg_breaks # store on self for later use in plotting
+        self.path_mask = mask     # store on self for later use in plotting
         return mask    # caller only needs this
 
 
@@ -165,10 +169,10 @@ class BandStructure:
                 local_idx += 1
 
         raw = {}   # dist → label
-        for gi, lbl in self.k_labels:
+        for gi, lbl in k_labels.items():
             if gi in global_to_local:
                 li   = global_to_local[gi]
-                dist = self.k_distances[li]
+                dist = kpath_dist[li]
                 if dist in raw:
                     raw[dist] = raw[dist] + "|" + lbl
                 else:
@@ -179,6 +183,8 @@ class BandStructure:
 
         tick_positions = sorted(raw.keys())
         tick_labels    = [raw[p] for p in tick_positions]
+        self.tick_positions = tick_positions   # store on self for later use in plotting
+        self.tick_labels    = tick_labels
         return tick_positions, tick_labels
 
 
