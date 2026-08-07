@@ -27,6 +27,7 @@ def plot_thermo(
     x: str = "time",
     output_file=None,
     title: str | None = None,
+    figure=None,
     **options,
 ):
     """
@@ -50,6 +51,10 @@ def plot_thermo(
         Save path (png/pdf/svg). None shows the figure instead.
     title
         Figure title; a description of the run is used when left as None.
+    figure
+        Draw into this Figure, cleared first, rather than making a new one.
+        That is what an application embedding the plot in a window passes;
+        it is then that window's business to show what was drawn.
     **options
         Passed on to `parse`, e.g. ``convert_units=False``.
 
@@ -70,10 +75,15 @@ def plot_thermo(
 
     names = [quantity] if isinstance(quantity, str) else list(quantity)
 
-    fig, axes = plt.subplots(
-        len(names), 1, sharex=True, squeeze=False,
-        figsize=(8, 2.6 * len(names)), dpi=120,
-    )
+    if figure is None:
+        fig, axes = plt.subplots(
+            len(names), 1, sharex=True, squeeze=False,
+            figsize=(8, 2.6 * len(names)), dpi=120,
+        )
+    else:
+        fig = figure
+        fig.clear()
+        axes = fig.subplots(len(names), 1, sharex=True, squeeze=False)
     axes = axes[:, 0]
 
     for ax, name in zip(axes, names):
@@ -88,7 +98,7 @@ def plot_thermo(
     if output_file:
         fig.savefig(output_file, bbox_inches="tight")
         print(f"  Saved → {output_file}")
-    else:
+    elif figure is None:
         plt.show()
 
     return fig
