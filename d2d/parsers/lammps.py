@@ -14,8 +14,13 @@ the same log file or from a separate ``fix print`` file such as the
     fix thermo_print all print ${out_freq} "$(step) $(time) ..." &
         file thermo.out screen no title "# step time ..."
 
+The positions of a run go to a '.dcd' written by ``dump ... dcd``, which is
+the plain binary format parsers.structures reads. It names no atom, so the
+structure file the run was set up from is what says which atom is which.
+
 Core data structures, called through `parsers.parse`:
     thermodynamics -- from the 'log' file, or from 'log' plus 'thermo'
+    trajectory     -- from a 'dcd' file, and a 'topology' file when there is one
 """
 from __future__ import annotations
 
@@ -25,6 +30,8 @@ import warnings
 import numpy as np
 
 from ..core.thermodynamics import Thermodynamics
+from ..core.trajectory import Trajectory
+from .structures import read_dcd
 
 
 # What the thermo numbers mean depends entirely on the ``units`` command of
@@ -372,3 +379,35 @@ def thermodynamics(log, thermo=None, *, convert_units: bool = True) -> Thermodyn
     return Thermodynamics.from_series(
         series, _THERMO_MAP, raw["units"], raw["metadata"], convert_units
     )
+
+
+def trajectory(
+    dcd,
+    topology=None,
+    *,
+    convert_units: bool = True,
+    start: int = 0,
+    stop: int | None = None,
+    step: int = 1,
+) -> Trajectory:
+    """
+    Build a Trajectory out of a LAMMPS run.
+
+    Files
+    -----
+    dcd
+        The '.dcd' written by ``dump ... dcd``, which holds the positions and
+        the box, in Angstrom for every unit style but 'lj'.
+    topology
+        Optional structure file of the same atoms, e.g. the '.pdb' the system
+        was built from. A dcd names no atom, so this is what gives the frames
+        their species.
+
+    Options
+    -------
+    start, stop, step
+        Frames to read; frames left out are stepped over, not read.
+    """
+    run = read_dcd(dcd, topology=topology, start=start, stop=stop, step=step)
+    run.metadata["code"] = "LAMMPS"
+    return run

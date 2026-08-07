@@ -46,6 +46,8 @@ class ProjectTab(QWidget):
         # what was typed for a role, kept per code so that going back to a
         # code one has already filled in finds it filled in
         self._remembered: dict[tuple[str, str, str], str] = {}
+        # the data structure last chosen for a code, same idea
+        self._chosen: dict[str, str] = {}
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
@@ -84,7 +86,7 @@ class ProjectTab(QWidget):
 
         self.structure = QComboBox()
         self.structure.setMinimumWidth(160)
-        self.structure.currentTextChanged.connect(lambda _: self._rebuild_roles())
+        self.structure.currentTextChanged.connect(self._on_structure_changed)
 
         codes = QHBoxLayout()
         codes.addWidget(QLabel("Software"))
@@ -207,7 +209,35 @@ class ProjectTab(QWidget):
 
     def _on_software_changed(self, code: str) -> None:
         self.session.software = code
+        self._fill_structures(code)
         self._rebuild_roles()
+
+    def _on_structure_changed(self, structure: str) -> None:
+        if structure:
+            self._chosen[self.software.currentText()] = structure
+        self._rebuild_roles()
+
+    def _fill_structures(self, code: str) -> None:
+        """
+        List what this code can build, and pick one.
+
+        The one picked is the one last chosen for this code, else a
+        thermodynamics, which is what the window can plot today, else
+        whatever comes first.
+        """
+        structures = available().get(code, [])
+        wanted = self._chosen.get(code)
+        if wanted not in structures:
+            wanted = ("thermodynamics" if "thermodynamics" in structures
+                      else (structures[0] if structures else ""))
+
+        self.structure.blockSignals(True)
+        self.structure.clear()
+        self.structure.addItems(structures)
+        self.structure.setCurrentText(wanted)
+        self.structure.blockSignals(False)
+        if wanted:
+            self._chosen[code] = wanted
 
     def _rebuild_roles(self) -> None:
         """Show one path field per role of the chosen (code, structure)."""
@@ -216,13 +246,9 @@ class ProjectTab(QWidget):
         code = self.software.currentText()
         structures = available().get(code, [])
         if self.structure.currentText() not in structures:
-            self.structure.blockSignals(True)
-            self.structure.clear()
-            self.structure.addItems(structures)
-            self.structure.blockSignals(False)
-        structure = self.structure.currentText() or (
-            structures[0] if structures else ""
-        )
+            self._fill_structures(code)
+
+        structure = self.structure.currentText()
         if not structure:
             return
 
@@ -305,8 +331,7 @@ class ProjectTab(QWidget):
         self.name.clear()
         self.loaded.setCurrentRow(self.loaded.count() - 1)
         self._show_details(name)
-        frames = len(dataset.data) if hasattr(dataset.data, "__len__") else "?"
-        self.session.message.emit(f"loaded {name}: {frames} frames")
+        self.session.message.emit(f"loaded {name}: {dataset.size()}")
 
     def _refresh_loaded(self) -> None:
         current = self.loaded.currentItem()

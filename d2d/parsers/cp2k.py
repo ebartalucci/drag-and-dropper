@@ -9,16 +9,34 @@ Both files are plain column-formatted text with a single '#' header line.
 CP2K *appends* to them when a run is restarted, so the same step can appear
 more than once; see `dedupe_restarts` below.
 
+The positions of an MD run go to a '-pos-1.xyz', or to a '.pdb' or a '.dcd'
+when MOTION%PRINT%TRAJECTORY%FORMAT says so. Whichever it is, it is an
+ordinary file of that format (parsers.structures reads them all, picked by the
+extension), with CP2K's own line above each frame: ' i = 10, time = 5.0,
+E = -4268.18' in an xyz, 'REMARK Step 10, E = -4268.18' in a pdb.
+
+Two things are left for here: that energy is in Hartree, so it is converted,
+and the file carries no box of its own along an NPT run, so the box comes from
+the '.cell' file, matched to the frames on the step.
+
 Core data structures, called through `parsers.parse`:
     thermodynamics -- from the 'ener' file
+    trajectory     -- from the 'pos' file, and the 'cell' file when there is one
+    structure      -- one frame of the same
 """
 from __future__ import annotations
 
 from pathlib import Path
 import re
+import warnings
+
 import numpy as np
 
+from ..core.structure import Structure
 from ..core.thermodynamics import Thermodynamics
+from ..core.trajectory import Trajectory
+from ..core.units import convert
+from .structures import read_trajectory
 
 # CP2K native units for these two files
 _CELL_UNITS = {"time": "fs", "cell": "Angstrom", "volume": "Angstrom^3"}
@@ -173,6 +191,99 @@ def thermodynamics(
     # wall time is not a physical quantity of the run, so it is kept as printed
     thermo.units["used_time"] = _ENER_UNITS["used_time"]
     return thermo
+
+
+def trajectory(
+    pos,
+    cell=None,
+    *,
+    convert_units: bool = True,
+    dedupe_restarts: bool = True,
+    start: int = 0,
+    stop: int | None = None,
+    step: int = 1,
+) -> Trajectory:
+    """
+    Build a Trajectory out of a CP2K run.
+
+    Files
+    -----
+    pos
+        The trajectory written by MOTION%PRINT%TRAJECTORY, in whichever format
+        it was asked for: '-pos-1.xyz', or a '.pdb' or '.dcd' of the same run.
+    cell
+        The '.cell' file written by MOTION%PRINT%CELL. Optional: needed for an
+        NPT run, whose box moves, and pointless for anything else. The frames
+        it is matched to are the ones whose step it holds.
+
+    Options
+    -------
+    start, stop, step
+        Frames of the 'pos' file to read, which is how a run of thousands of
+        frames is looked at without reading them all.
+    dedupe_restarts
+        Applies to the '.cell' file, as in `read_cell`.
+    """
+    run = read_trajectory(pos, start=start, stop=stop, step=step)
+
+    for frame in run:
+        energy = frame.info.pop("E", None)
+        if energy is not None:
+            frame.energy = float(convert(energy, "Hartree", "energy")) \
+                if convert_units else energy
+
+    if cell is not None:
+        _attach_cells(run, read_cell(cell, dedupe_restarts=dedupe_restarts), cell)
+
+    run.metadata.update(code="CP2K", pos=str(pos),
+                        units="canonical" if convert_units else "native")
+    return run
+
+
+def structure(
+    pos, cell=None, *, convert_units: bool = True,
+    dedupe_restarts: bool = True, index: int = 0,
+) -> Structure:
+    """
+    Build a Structure out of one frame of a CP2K run, the first by default.
+
+    Files are those of `trajectory`.
+    """
+    run = trajectory(pos, cell, convert_units=convert_units,
+                     dedupe_restarts=dedupe_restarts,
+                     start=max(index, 0),
+                     stop=index + 1 if index >= 0 else None)
+    if not run.frames:
+        raise ValueError(f"{pos} holds no frame {index}")
+    return run[0 if index >= 0 else index]
+
+
+def _attach_cells(run: Trajectory, cells: dict, path) -> None:
+    """
+    Put the box of a '.cell' file on the frames of a '-pos-1.xyz'.
+
+    The two files are matched on the MD step, which both of them print, so a
+    strided read or a '.cell' printed at another frequency still lines up.
+    """
+    by_step = dict(zip(cells["step"], cells["cell"]))
+
+    missing = []
+    for frame in run:
+        found = by_step.get(frame.info.get("step"))
+        if found is None:
+            missing.append(frame.info.get("step"))
+        else:
+            frame.cell = found
+            frame.pbc = (True, True, True)
+
+    if missing:
+        warnings.warn(
+            f"{path} has no cell for {len(missing)} of the {len(run)} frames "
+            f"read (step {missing[0]} is the first); they are left without a "
+            f"box.",
+            stacklevel=3,
+        )
+    run.metadata["cell"] = str(path)
 
 
 def _read_table(path: Path) -> tuple[list[str], np.ndarray]:

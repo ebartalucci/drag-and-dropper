@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from PyQt5.QtCore import QObject, pyqtSignal
 
 from ..parsers import available, parse
@@ -37,20 +38,53 @@ class Dataset:
             + ", ".join(f"{role}={path.name}" for role, path in self.files.items()),
             f"units      : {getattr(self.data, 'metadata', {}).get('units', '?')}",
         ]
+        lines.append(f"size       : {self.size()}")
 
         available_names = getattr(self.data, "available", None)
-        if available_names is None:  # a structure without a series interface
+        if available_names is None:  # something with no interface to list
             return "\n".join(lines)
 
-        lines.append(f"frames     : {len(self.data)}")
         lines.append("quantities :")
         for name in available_names():
-            values = self.data.get(name)
-            lines.append(
-                f"  {name:<16} {self.data.unit_of(name) or '-':<12}"
-                f"{values.min():>16.4f} .. {values.max():<16.4f}"
-            )
+            lines.append("  " + self._describe_quantity(name))
         return "\n".join(lines)
+
+    def size(self) -> str:
+        """
+        How much there is of this run, in whatever it is counted in.
+
+        A series has frames, a structure has atoms and a trajectory has both,
+        and the panel says so rather than calling everything frames.
+        """
+        counts = [
+            f"{getattr(self.data, name)} {label}"
+            for name, label in (("n_frames", "frames"), ("n_atoms", "atoms"))
+            if getattr(self.data, name, None) is not None
+        ]
+        return ", ".join(counts) or "?"
+
+    def _describe_quantity(self, name: str) -> str:
+        """
+        One line about a quantity: its unit when it has one, then its range.
+
+        Not everything a run holds is a series of numbers: a trajectory also
+        carries the species, the cells and the positions, and those are said
+        by their shape instead.
+        """
+        unit_of = getattr(self.data, "unit_of", None)
+        unit = (unit_of(name) if unit_of else "") or "-"
+        line = f"{name:<16} {unit:<12}"
+
+        try:
+            values = np.asarray(self.data.get(name))
+        except (KeyError, LookupError, ValueError):
+            return line
+
+        if values.ndim == 0:                       # one value, so print it
+            return line + f"{self.data.get(name)}"
+        if values.dtype.kind in "fiu" and values.ndim == 1 and values.size:
+            return line + f"{values.min():>16.4f} .. {values.max():<16.4f}"
+        return line + f"{values.dtype}{list(values.shape)}"
 
 
 class Session(QObject):
@@ -64,7 +98,11 @@ class Session(QObject):
     def __init__(self, project_dir=None, software: str | None = None):
         super().__init__()
         self._project_dir = Path(project_dir or Path.cwd()).expanduser().resolve()
-        codes = sorted(available())
+        catalogue = available()
+        # start on a code the window can plot, rather than on whichever comes
+        # first alphabetically
+        codes = [code for code, builds in sorted(catalogue.items())
+                 if "thermodynamics" in builds] or sorted(catalogue)
         self._software = (software or codes[0]).strip().lower()
         self.datasets: dict[str, Dataset] = {}
 

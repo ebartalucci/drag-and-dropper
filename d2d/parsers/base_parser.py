@@ -2,13 +2,27 @@
 Entry point of the parsing layer.
 
 `parse` is the only function the rest of the package needs. Everything is
-explicit: which code wrote the files, which core data structure to fill, and
+explicit: where the files come from, which core data structure to fill, and
 exactly which file plays which role::
 
     parse("cp2k",    "thermodynamics", {"ener": "run-1.ener"})
     parse("gromacs", "thermodynamics", {"xvg": "energy.xvg"})
     parse("lammps",  "thermodynamics", {"log": "log.lammps",
                                         "thermo": "thermo.out"})
+    parse("cp2k",    "trajectory",     {"pos": "run-pos-1.xyz",
+                                        "cell": "run-1.cell"})
+    parse("lammps",  "trajectory",     {"dcd": "out.dcd",
+                                        "topology": "system.pdb"})
+    parse("bader",   "structure",      {"acf": "ACF.dat",
+                                        "topology": "system.pdb"})
+
+The first argument is where a file comes from. Usually that is a code, but a
+'.xyz', '.pdb', '.mol2' or '.dcd' belongs to no code in particular, so the
+format itself stands there::
+
+    parse("xyz",  "trajectory", {"xyz": "run-pos-1.xyz"})
+    parse("pdb",  "structure",  {"pdb": "system.pdb"})
+    parse("mol2", "structure",  {"mol2": "ligand.mol2"})
 
 Nothing here looks at a folder, sniffs a file or guesses a code: finding the
 files and deciding which role each one plays happens before `parse` is called.
@@ -25,14 +39,29 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from . import cp2k, gromacs, lammps
+from . import bader, cp2k, gromacs, lammps, structures
 
-# (software, data structure) -> the function that builds it.
+# (software or file format, data structure) -> the function that builds it.
 # Adding a code means writing that function and adding one line here.
 PARSERS = {
     ("cp2k", "thermodynamics"): cp2k.thermodynamics,
     ("gromacs", "thermodynamics"): gromacs.thermodynamics,
     ("lammps", "thermodynamics"): lammps.thermodynamics,
+
+    ("cp2k", "structure"): cp2k.structure,
+    ("cp2k", "trajectory"): cp2k.trajectory,
+    ("lammps", "trajectory"): lammps.trajectory,
+    ("bader", "structure"): bader.structure,
+
+    # the formats no code owns
+    ("xyz", "structure"): structures.xyz_structure,
+    ("xyz", "trajectory"): structures.xyz_trajectory,
+    ("pdb", "structure"): structures.pdb_structure,
+    ("pdb", "trajectory"): structures.pdb_trajectory,
+    ("mol2", "structure"): structures.mol2_structure,
+    ("mol2", "trajectory"): structures.mol2_trajectory,
+    ("dcd", "structure"): structures.dcd_structure,
+    ("dcd", "trajectory"): structures.dcd_trajectory,
 }
 
 
