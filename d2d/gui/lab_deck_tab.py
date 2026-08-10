@@ -8,6 +8,11 @@ window is deliberately manual about all of that: a job list that pretends to
 know the queue is a job list that lies, so the numbers are typed in, and the
 'Cluster check' button says which commands to type them from.
 
+Moving the data is the exception, and 'Sync…' on a project does it (see
+`d2d.sync` and `sync_dialog`). A queue status goes stale the moment it is
+read, which is why it is not fetched; a file transfer says exactly what it
+did and can be repeated, so there is nothing to lie about.
+
 What it shows is `d2d.projects` and nothing else, so the same projects are the
 ones the Analysis tab plots - a project is a folder, a status and a log at
 once. Editing writes straight through to the registry, which is what makes it
@@ -51,6 +56,7 @@ from ..projects import (
     uid,
 )
 from .session import Session
+from .sync_dialog import ClustersDialog, SyncDialog
 
 # what each status is drawn in, as the page this was ported from draws them
 COLOURS = {
@@ -342,6 +348,12 @@ class ProjectDialog(QDialog):
         self.data = QLineEdit(project.data)
         self.data.setPlaceholderText("e.g. HPC:/scratch/$USER/proj/run3")
         self.data.textChanged.connect(lambda text: self._set("data", text))
+        sync = QPushButton("Sync…")
+        sync.setToolTip(
+            "bring this project's data down off a cluster, and set the rules "
+            "for what comes"
+        )
+        sync.clicked.connect(self._sync)
 
         self.folder = QLineEdit(str(project.path) if project.path else "")
         self.folder.setPlaceholderText("(the folder the Analysis tab reads)")
@@ -361,7 +373,7 @@ class ProjectDialog(QDialog):
 
         body = QWidget()
         column = QVBoxLayout(body)
-        column.addLayout(self._what(done, clear_deadline, browse))
+        column.addLayout(self._what(done, clear_deadline, browse, sync))
         column.addWidget(self._section("Jobs / simulations", self.jobs,
                                        "+ Job", self._add_job))
         column.addWidget(self._section(
@@ -399,7 +411,7 @@ class ProjectDialog(QDialog):
 
     # ------------------------------------------------------------------ ui
 
-    def _what(self, done, clear_deadline, browse) -> QGridLayout:
+    def _what(self, done, clear_deadline, browse, sync) -> QGridLayout:
         grid = QGridLayout()
         grid.addWidget(QLabel("Name"), 0, 0)
         grid.addWidget(self.name, 0, 1, 1, 3)
@@ -427,7 +439,10 @@ class ProjectDialog(QDialog):
         grid.addWidget(QLabel("Software"), 4, 0)
         grid.addWidget(self.software, 4, 1, 1, 3)
         grid.addWidget(QLabel("Data location"), 5, 0)
-        grid.addWidget(self.data, 5, 1, 1, 3)
+        where_data = QHBoxLayout()
+        where_data.addWidget(self.data, 1)
+        where_data.addWidget(sync)
+        grid.addLayout(where_data, 5, 1, 1, 3)
 
         grid.addWidget(QLabel("Project folder"), 6, 0)
         where = QHBoxLayout()
@@ -493,6 +508,19 @@ class ProjectDialog(QDialog):
         if folder:
             self.folder.setText(folder)
             self._set("path", Path(folder))
+
+    def _sync(self) -> None:
+        """
+        Where this project's data is, and bringing it here.
+
+        Saved first: the sync window writes the project itself as folders are
+        added and syncs finish, and it should be writing over what has just
+        been typed rather than under it.
+        """
+        self.session.save_project(self.project)
+        SyncDialog(self.session, self.project, self).exec_()
+        if self.project.path is not None:
+            self.session.look()
 
     def _mark_done(self) -> None:
         text = self.project.next_action.strip()
@@ -839,6 +867,10 @@ class LabDeckTab(QWidget):
         cluster.setToolTip("the commands the numbers on this deck come from")
         cluster.clicked.connect(self.cluster_check)
 
+        clusters = QPushButton("Clusters")
+        clusters.setToolTip("the machines data is pulled from, and how ssh reaches them")
+        clusters.clicked.connect(self.clusters)
+
         export = QPushButton("Export")
         export.setToolTip("write every project to a JSON file")
         export.clicked.connect(self.export)
@@ -855,6 +887,7 @@ class LabDeckTab(QWidget):
         row = QHBoxLayout()
         row.addWidget(self.search, 1)
         row.addWidget(cluster)
+        row.addWidget(clusters)
         row.addWidget(export)
         row.addWidget(import_)
         row.addWidget(new)
@@ -985,6 +1018,11 @@ class LabDeckTab(QWidget):
 
         self.session.save_project(project)
         self.session.message.emit(f"{project.name or 'project'} saved")
+
+    def clusters(self) -> None:
+        """The machines, edited once for every project that pulls off one."""
+        ClustersDialog(self.session.projects, self).exec_()
+        self.refresh()
 
     def cluster_check(self) -> None:
         dialog = QDialog(self)
