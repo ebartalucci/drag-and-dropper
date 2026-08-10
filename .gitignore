@@ -1,1 +1,10 @@
 temp/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test caches and local test suite
+tests/
+.pytest_cache/

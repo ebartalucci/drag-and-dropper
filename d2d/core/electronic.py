@@ -70,10 +70,10 @@ class ChiralDescriptors:
 
 @dataclass
 class BandStructure:
-    k_points: np.ndarray                     # (Nk, 3) 
+    k_points: np.ndarray                     # (Nk, 3)
+    eigenvalues: np.ndarray                  # (Nspin, Nk, Nband)
     k_distances: np.ndarray  | None = None   # (Nk, ) distance along the k-path in reciprocal space
     k_labels: dict[int, str] | None = None   # k-point index → high-symmetry label, e.g. {0: "Γ", 10: "X"}
-    eigenvalues: np.ndarray                  # (Nspin, Nk, Nband)
     weights: np.ndarray | None = None        # (Nk, )
     occupations: np.ndarray | None = None    # (Nspin, Nk, N_bands)
     fermi_level: float | None = None         # Fermi energy in eV

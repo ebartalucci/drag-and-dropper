@@ -1,0 +1,280 @@
+"""
+Naming the files of a run yourself.
+
+The folder in use is looked at and what it holds is offered without being
+asked for, which is right nearly always and wrong exactly when it matters: a
+code the guessing does not know, files named after the machine that made them,
+two runs in one folder. This is the way out of that, and it asks what the
+parsing layer asks - which code, which core data structure, and which file
+plays which role - because that layer never guesses either.
+
+The dialog is built once and kept by the panel that opens it, so a role filled
+in and a code chosen are still there the next time it is opened.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PyQt5.QtCore import QDir
+from PyQt5.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileSystemModel,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QTreeView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..parsers import available, file_roles
+from .session import Session
+from .widgets import PathRow
+
+
+class LoadRunDialog(QDialog):
+    """Which code, which data structure, and a file for each of its roles."""
+
+    def __init__(self, session: Session, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self.setWindowTitle("Load a run")
+        self.setMinimumWidth(760)
+
+        self._role_rows: dict[str, PathRow] = {}
+        # the (code, structure) the rows on screen belong to, which is not
+        # what the combo says while a change of code is being applied
+        self._built: tuple[str, str] = ("", "")
+        # what was typed for a role, kept per code so that going back to a
+        # code one has already filled in finds it filled in
+        self._remembered: dict[tuple[str, str, str], str] = {}
+        # the data structure last chosen for a code, same idea
+        self._chosen: dict[str, str] = {}
+        self.loaded = None
+
+        self.software = QComboBox()
+        self.software.addItems(sorted(available()))
+        self.software.setCurrentText(self.session.software)
+        self.software.currentTextChanged.connect(self._on_software_changed)
+
+        self.structure = QComboBox()
+        self.structure.setMinimumWidth(160)
+        self.structure.currentTextChanged.connect(self._on_structure_changed)
+
+        codes = QHBoxLayout()
+        codes.addWidget(QLabel("Software"))
+        codes.addWidget(self.software, 1)
+        codes.addSpacing(16)
+        codes.addWidget(QLabel("Data structure"))
+        codes.addWidget(self.structure, 1)
+        codes.addStretch(2)
+
+        self.roles_hint = QLabel()
+        self.roles_hint.setWordWrap(True)
+        self.roles = QWidget()
+        self.roles_layout = QVBoxLayout(self.roles)
+        self.roles_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("(named after the first file)")
+        self.convert = QCheckBox("convert to canonical units")
+        self.convert.setChecked(True)
+        self.convert.setToolTip(
+            "off keeps the numbers as the code wrote them (--native)"
+        )
+
+        form = QFormLayout()
+        form.addRow("Name", self.name)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Load run")
+        buttons.accepted.connect(self.load)
+        buttons.rejected.connect(self.reject)
+
+        left = QVBoxLayout()
+        left.addLayout(codes)
+        left.addWidget(self.roles_hint)
+        left.addWidget(self.roles)
+        left.addLayout(form)
+        left.addWidget(self.convert)
+        left.addStretch(1)
+
+        middle = QHBoxLayout()
+        middle.addLayout(left, 3)
+        middle.addWidget(self._browser(), 2)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(middle, 1)
+        layout.addWidget(buttons)
+
+        session.project_changed.connect(self._on_folder_changed)
+        self._rebuild_roles()
+        self._on_folder_changed(session.project_dir)
+
+    # ------------------------------------------------------------------ ui
+
+    def _browser(self) -> QWidget:
+        box = QWidget()
+
+        self.model = QFileSystemModel()
+        self.model.setFilter(QDir.AllEntries | QDir.NoDotAndDotDot)
+        self.tree = QTreeView()
+        self.tree.setModel(self.model)
+        for column in (1, 2, 3):
+            self.tree.hideColumn(column)
+        self.tree.setHeaderHidden(True)
+        self.tree.doubleClicked.connect(self._use_file)
+
+        hint = QLabel(
+            "Double-click a file to put it in the role that has focus, "
+            "or drag it onto one."
+        )
+        hint.setWordWrap(True)
+
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.tree, 1)
+        layout.addWidget(hint)
+        return box
+
+    # -------------------------------------------------------------- events
+
+    def _on_folder_changed(self, folder) -> None:
+        folder = Path(folder)
+        self.model.setRootPath(str(folder))
+        self.tree.setRootIndex(self.model.index(str(folder)))
+        for row in self._role_rows.values():
+            row.set_start_dir(folder)
+
+    def _on_software_changed(self, code: str) -> None:
+        self.session.software = code
+        self._fill_structures(code)
+        self._rebuild_roles()
+
+    def _on_structure_changed(self, structure: str) -> None:
+        if structure:
+            self._chosen[self.software.currentText()] = structure
+        self._rebuild_roles()
+
+    def _fill_structures(self, code: str) -> None:
+        """
+        List what this code can build, and pick one.
+
+        The one picked is the one last chosen for this code, else a
+        thermodynamics, which is what most runs are looked at for, else
+        whatever comes first.
+        """
+        structures = available().get(code, [])
+        wanted = self._chosen.get(code)
+        if wanted not in structures:
+            wanted = ("thermodynamics" if "thermodynamics" in structures
+                      else (structures[0] if structures else ""))
+
+        self.structure.blockSignals(True)
+        self.structure.clear()
+        self.structure.addItems(structures)
+        self.structure.setCurrentText(wanted)
+        self.structure.blockSignals(False)
+        if wanted:
+            self._chosen[code] = wanted
+
+    def _rebuild_roles(self) -> None:
+        """Show one path field per role of the chosen (code, structure)."""
+        self._remember()
+
+        code = self.software.currentText()
+        structures = available().get(code, [])
+        if self.structure.currentText() not in structures:
+            self._fill_structures(code)
+
+        structure = self.structure.currentText()
+        if not structure:
+            return
+
+        while self.roles_layout.count():
+            item = self.roles_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._role_rows.clear()
+
+        roles = file_roles(code, structure)
+        for role, required in roles.items():
+            row = PathRow(
+                f"{role}" if required else f"{role} (optional)",
+                placeholder=f"path of the {role!r} file of the run",
+            )
+            row.set_start_dir(self.session.project_dir)
+            row.setText(self._remembered.get((code, structure, role), ""))
+            self.roles_layout.addWidget(row)
+            self._role_rows[role] = row
+        self._built = (code, structure)
+
+        self.roles_hint.setText(
+            f"<b>{code}</b> builds a <b>{structure}</b> from: "
+            + ", ".join(
+                role if required else f"{role} (optional)"
+                for role, required in roles.items()
+            )
+        )
+
+    def _remember(self) -> None:
+        """Keep what is typed, under the code the rows were built for."""
+        code, structure = self._built
+        for role, row in self._role_rows.items():
+            self._remembered[(code, structure, role)] = row.text()
+
+    def _use_file(self, index) -> None:
+        """Double-click in the tree: fill a role with that file."""
+        path = Path(self.model.filePath(index))
+        if path.is_dir() or not self._role_rows:
+            return
+
+        focused = self.focusWidget()
+        target = None
+        for role, row in self._role_rows.items():
+            if row.edit is focused:
+                target = role
+                break
+        if target is None:
+            empty = [role for role, row in self._role_rows.items() if not row.text()]
+            target = empty[0] if empty else next(iter(self._role_rows))
+
+        self._role_rows[target].setText(str(path))
+        self.session.message.emit(f"{target} = {path.name}")
+
+    # --------------------------------------------------------------- doing
+
+    def load(self) -> None:
+        """Read what was named, and close on the run that came of it."""
+        code = self.software.currentText()
+        structure = self.structure.currentText()
+        files = {role: row.text() for role, row in self._role_rows.items()
+                 if row.text()}
+        self._remember()
+
+        name = self.name.text().strip()
+        if not name:
+            first = next(iter(files.values()), "")
+            name = Path(first).stem if first else structure
+        name = self.session.unique_name(name)
+
+        try:
+            self.loaded = self.session.load(
+                name, code, structure, files,
+                convert_units=self.convert.isChecked(),
+            )
+        except (LookupError, OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self, "Could not read this run",
+                error.args[0] if error.args else str(error),
+            )
+            return
+
+        self.name.clear()
+        self.session.message.emit(f"loaded {name}: {self.loaded.size()}")
+        self.accept()
