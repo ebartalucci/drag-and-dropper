@@ -1,0 +1,874 @@
+"""
+What a panel of the Analysis tab can do: one entry per plot and per workflow.
+
+An analysis is what it needs, what it asks for, and the call that does it. The
+panel knows nothing else about it, so a plotter or a workflow added to the
+library is added here and nowhere else::
+
+    ANALYSES.append(Analysis(
+        key="bands", label="Band structure", structures=("electronic",),
+        processing=None, plotting=BandsOptions, run=draw_bands,
+    ))
+
+Its controls come in two rows, and which row a control belongs to is the
+question it answers:
+
+    processing   what the numbers are worked out from - the frame to draw, the
+                 range an average is taken over, how many snapshots to pick
+    plotting     what the drawing looks like once they are - the axes, the
+                 colours, the title
+
+The panel puts the processing row above the plotting row and the plotting row
+directly above the picture, so that the closer a control is to the picture the
+less it changes what is in it.
+
+Doing one is `run(figure, runs, values)`, where `runs` is one loaded run per
+core data structure the analysis asked for and `values` is both rows of
+controls together. It draws into the figure it is handed, or gives back the
+HTML of a page, and says what it found:
+
+    canvas="figure"   draws into `figure`, an Outcome with no html
+    canvas="page"     draws nothing, an Outcome whose html is the page
+
+The drawing itself is always the library's own plotter or workflow; nothing
+here reimplements one.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QSpinBox,
+    QWidget,
+)
+
+from ..plotters import (
+    plot_charges,
+    plot_levels,
+    plot_orbital,
+    plot_thermo,
+    view_molecule,
+)
+from ..plotters.charges import (
+    CHARGES,
+    LABELS,
+    is_charge,
+    is_electron_count,
+    protons_from_text,
+)
+from ..plotters.molecule3d import STYLES
+from ..workflows import average_volume_snapshots, check_convergence
+
+
+@dataclass
+class Outcome:
+    """What came of running an analysis."""
+
+    html: str | None = None      # the page, when it draws one
+    summary: str = ""            # what it found, in words
+    save: Callable | None = None # writes what it made, when it makes anything
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """
+    One thing a panel can do to a run.
+
+    `structures` is one slot per run it wants, main first: 'thermodynamics'
+    for a slot that takes exactly that, ('structure', 'trajectory') for one
+    that takes either - a 3D view draws a Structure and just as well one frame
+    of a Trajectory. A slot named in `optional` may be left empty.
+    """
+
+    key: str
+    label: str                   # what the panel's menu shows
+    structures: tuple            # a slot per run it needs, main first
+    run: Callable                # (figure, runs, values) -> Outcome
+    optional: tuple = ()         # of those slots, the ones it can do without
+    processing: type | None = None   # QWidget: refresh(dataset), values()
+    plotting: type | None = None
+    canvas: str = "figure"       # "figure" for matplotlib, "page" for HTML
+
+    @property
+    def structure(self) -> str:
+        """The main data structure, for whatever wants only one."""
+        return takes(self.structures[0])[0]
+
+    def needs(self, structure: str) -> bool:
+        """Whether a run of this kind is one this analysis could use."""
+        return any(structure in takes(slot) for slot in self.structures)
+
+
+def takes(slot) -> tuple:
+    """The core data structures one slot accepts."""
+    return (slot,) if isinstance(slot, str) else tuple(slot)
+
+
+def slot_name(slot) -> str:
+    """What a slot is called on screen: 'trajectory', 'structure/trajectory'."""
+    return "/".join(takes(slot))
+
+
+# --- controls the analyses share -------------------------------------------
+
+
+class Options(QWidget):
+    """
+    A row of controls: what is asked of the user, laid out side by side.
+
+    Side by side rather than stacked, because with four panels on screen every
+    row of controls is a row the picture does not get.
+    """
+
+    def refresh(self, dataset) -> None:
+        """A run was chosen: offer what it actually holds."""
+
+    def values(self) -> dict:
+        """What was asked for, as the drawing call takes it."""
+        return {}
+
+
+class NoOptions(Options):
+    """An analysis with nothing to ask on this row."""
+
+
+class FigureOptions(Options):
+    """The two things every matplotlib plot here can be told: title and bins."""
+
+    def __init__(self, bins: bool = True, parent=None):
+        super().__init__(parent)
+
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(the run is described by default)")
+
+        self.bins = QSpinBox()
+        self.bins.setRange(5, 500)
+        self.bins.setValue(40)
+        self.bins.setMaximumWidth(70)
+        self.bins.setToolTip("how many bars the distribution is drawn with")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("title"))
+        layout.addWidget(self.title, 1)
+        if bins:
+            layout.addWidget(QLabel("bins"))
+            layout.addWidget(self.bins)
+
+    def values(self) -> dict:
+        return {"title": self.title.text().strip() or None,
+                "bins": self.bins.value()}
+
+
+class RangeRow(QWidget):
+    """
+    The stretch of a run an average is taken over: from where, to where.
+
+    Both are typed rather than picked, because all three ways of saying it are
+    useful and none of them is a slider: 'auto' lets the analyser find where
+    the run settled, a fraction (0.2) is a fifth of the run, and a whole
+    number is a frame. Empty is the whole of it.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.first = QLineEdit("auto")
+        self.first.setMaximumWidth(80)
+        self.first.setToolTip(
+            "where the average starts: 'auto' finds where the run settled, "
+            "0.2 drops the first fifth, 500 starts at frame 500"
+        )
+        self.last = QLineEdit()
+        self.last.setMaximumWidth(80)
+        self.last.setPlaceholderText("end")
+        self.last.setToolTip(
+            "where the average stops: empty is the end of the run, 0.8 stops "
+            "four fifths of the way in, 500 stops at frame 500, -100 stops "
+            "100 frames before the end"
+        )
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(self.first)
+        layout.addWidget(QLabel("to"))
+        layout.addWidget(self.last)
+
+    def values(self) -> dict:
+        return {"cut": _range_end(self.first.text(), "auto", "the start"),
+                "end": _range_end(self.last.text(), None, "the end")}
+
+
+def _range_end(text: str, empty, what: str):
+    """One end of a range, as the analysers read it."""
+    text = text.strip()
+    if not text:
+        return empty
+    if text.lower() == "auto":
+        return "auto"
+    try:
+        return float(text) if "." in text else int(text)
+    except ValueError:
+        raise ValueError(
+            f"{what} of the range is 'auto', a fraction like 0.2, or a frame "
+            f"number - not {text!r}"
+        ) from None
+
+
+class QuantityChoice(Options):
+    """Which of the quantities a run holds to look at, and against what."""
+
+    def __init__(self, x_axis: bool = True, default="potential", parent=None):
+        super().__init__(parent)
+        self._default = (default,) if isinstance(default, str) else tuple(default)
+
+        self.quantities = QListWidget()
+        self.quantities.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.quantities.setMaximumHeight(76)
+        self.quantities.setMinimumWidth(130)
+        self.quantities.setToolTip(
+            "One panel each; ctrl-click or shift-click for several"
+        )
+        self.x_axis = QComboBox()
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("Quantity"))
+        layout.addWidget(self.quantities, 3)
+        if x_axis:
+            layout.addWidget(QLabel("x axis"))
+            layout.addWidget(self.x_axis, 2)
+
+    def refresh(self, dataset) -> None:
+        """
+        Offer what this run actually printed, keeping the current choice.
+
+        Choosing another run of the same code should not clear the panel, so
+        selections that still exist in the new run are put back.
+        """
+        chosen = {item.text() for item in self.quantities.selectedItems()}
+        previous_x = self.x_axis.currentText()
+
+        names = list(dataset.data.available()) if dataset is not None else []
+
+        self.quantities.clear()
+        self.quantities.addItems(names)
+        for row in range(self.quantities.count()):
+            item = self.quantities.item(row)
+            if item.text() in chosen:
+                item.setSelected(True)
+        if not self.quantities.selectedItems() and names:
+            wanted = [name for name in self._default if name in names] \
+                or names[:1]
+            for name in wanted:
+                self.quantities.item(names.index(name)).setSelected(True)
+
+        self.x_axis.clear()
+        self.x_axis.addItems(names)
+        wanted = previous_x if previous_x in names else (
+            "time" if "time" in names else (names[0] if names else "")
+        )
+        if wanted:
+            self.x_axis.setCurrentText(wanted)
+
+    def chosen(self) -> list[str]:
+        quantity = [item.text() for item in self.quantities.selectedItems()]
+        if not quantity:
+            raise ValueError("choose at least one quantity to plot")
+        return quantity
+
+    def values(self) -> dict:
+        return {"quantity": self.chosen(), "x": self.x_axis.currentText()}
+
+
+# --- thermodynamics --------------------------------------------------------
+
+
+class ThermoPlotting(QuantityChoice):
+    """Which quantities of a run to plot, against what, under what heading."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent=parent)
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(the run is described by default)")
+        self.layout().addWidget(QLabel("title"))
+        self.layout().addWidget(self.title, 2)
+
+    def values(self) -> dict:
+        return dict(super().values(),
+                    title=self.title.text().strip() or None)
+
+
+def draw_thermo(figure, runs, values) -> Outcome:
+    plot_thermo(values["quantity"], runs["thermodynamics"].data,
+                x=values["x"], title=values["title"], figure=figure)
+    return Outcome()
+
+
+# --- a structure in 3D -----------------------------------------------------
+
+BY_ELEMENT = "element (no scale)"
+SAME_SIZE = "(all the same)"
+
+
+class FrameChoice(Options):
+    """Which frame of a run to look at."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.frame = QSpinBox()
+        self.frame.setMaximumWidth(90)
+        self.frame.setToolTip("which frame of the run to draw")
+        self.count = QLabel()
+        self.count.setStyleSheet("color:#555")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("frame"))
+        layout.addWidget(self.frame)
+        layout.addWidget(self.count, 1)
+
+    def refresh(self, dataset) -> None:
+        frames = len(dataset.data) if _is_run(dataset) else 1
+        self.frame.setEnabled(frames > 1)
+        self.frame.setRange(0, max(frames - 1, 0))
+        self.count.setText(f"of {frames}" if frames > 1 else "(one structure)")
+
+    def values(self) -> dict:
+        return {"frame": self.frame.value()}
+
+
+class Molecule3DPlotting(Options):
+    """What paints the atoms of a 3D view, and how they are drawn."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.color_by = QComboBox()
+        self.color_by.setToolTip(
+            "the per-atom quantity the colour of an atom stands for; the "
+            "charges of the structure by default"
+        )
+        self.color_by.currentTextChanged.connect(self._on_quantity_changed)
+
+        # a Bader analysis counts electrons; the charge is what is left once
+        # the protons are put back, and only the calculation knows how many
+        self.protons = QLineEdit()
+        self.protons.setPlaceholderText("(Z, or C=4 H=1 …)")
+        self.protons.setToolTip(
+            "What to take the electron count off, to make it a charge:\n"
+            "  Z            every proton of the atom, for an all-electron "
+            "calculation\n"
+            "  C=4 H=1 S=6  the valence electrons each pseudopotential holds\n"
+            "  6            the same number for every atom\n"
+            "Empty plots the electron count itself."
+        )
+        self.size_by = QComboBox()
+        self.size_by.setToolTip("draw the atoms larger where this is larger")
+
+        self.colormap = QComboBox()
+        self.colormap.addItems(["bwr_r", "bwr", "coolwarm", "seismic",
+                                "viridis", "plasma", "gray"])
+        self.colormap.setToolTip(
+            "bwr_r is red where the value is negative, as charges are usually "
+            "drawn; bwr is the other way round"
+        )
+        self.style = QComboBox()
+        self.style.addItems(STYLES)
+
+        self.vmin = QLineEdit()
+        self.vmax = QLineEdit()
+        for box in (self.vmin, self.vmax):
+            box.setPlaceholderText("(auto)")
+            box.setMaximumWidth(70)
+
+        self.cell = QCheckBox("cell")
+        self.cell.setChecked(True)
+        self.cell.setToolTip("draw the edges of the box, when there is one")
+
+        scale = QHBoxLayout()
+        scale.setContentsMargins(0, 0, 0, 0)
+        scale.addWidget(self.vmin)
+        scale.addWidget(QLabel("to"))
+        scale.addWidget(self.vmax)
+        limits = QWidget()
+        limits.setLayout(scale)
+
+        left = QFormLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.addRow("colour by", self.color_by)
+        left.addRow("size by", self.size_by)
+        self.protons_row = QLabel("protons")
+        left.addRow(self.protons_row, self.protons)
+
+        right = QFormLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.addRow("colours", self.colormap)
+        right.addRow("style", self.style)
+        right.addRow("scale", limits)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(left, 3)
+        layout.addLayout(right, 2)
+        layout.addWidget(self.cell)
+
+    def refresh(self, dataset) -> None:
+        """
+        Offer what this structure holds per atom, keeping the current choice.
+
+        Nothing is expected of a structure: a .mol2 has its partial charges, a
+        Bader analysis its electron counts, a plain .pdb neither, and it is
+        then drawn by element like any molecular viewer.
+        """
+        quantities = _per_atom_quantities(dataset)
+        charge = next((name for name in CHARGES if name in quantities), None)
+
+        _refill(self.color_by, [BY_ELEMENT] + quantities, charge or BY_ELEMENT)
+        _refill(self.size_by, [SAME_SIZE] + quantities, SAME_SIZE)
+        self._on_quantity_changed(self.color_by.currentText())
+
+    def _on_quantity_changed(self, name: str) -> None:
+        """
+        Ask for the protons only where they mean something.
+
+        They turn an electron count into a charge; against a quantity that is
+        already one there is nothing to put back.
+        """
+        counts = is_electron_count(name)
+        for widget in (self.protons, self.protons_row):
+            widget.setVisible(counts)
+        if not counts:
+            self.protons.clear()
+
+    def values(self) -> dict:
+        color_by = self.color_by.currentText()
+        size_by = self.size_by.currentText()
+        return {
+            "color_by": None if color_by == BY_ELEMENT else color_by,
+            "size_by": None if size_by == SAME_SIZE else size_by,
+            "protons": protons_from_text(self.protons.text()),
+            "colormap": self.colormap.currentText(),
+            "style": self.style.currentText(),
+            "vmin": _number(self.vmin.text(), "the bottom of the scale"),
+            "vmax": _number(self.vmax.text(), "the top of the scale"),
+            "show_cell": self.cell.isChecked(),
+        }
+
+
+def draw_molecule(figure, runs, values) -> Outcome:
+    """
+    The page showing this structure in 3D, drawn by the library's plotters.
+
+    A charge goes through `plot_charges`, so that it is named and given its
+    unit in the legend the way it is from a script; anything else is the same
+    viewer told which quantity to paint the atoms with.
+    """
+    dataset = runs.get("structure") or runs.get("trajectory")
+    values = dict(values)
+    quantity = values.pop("color_by")
+    protons = values.pop("protons", None)
+
+    if is_charge(quantity):
+        return Outcome(html=plot_charges(dataset.data, charge=quantity,
+                                         protons=protons, show=False, **values))
+    return Outcome(html=view_molecule(dataset.data, quantity, show=False,
+                                      label=LABELS.get(quantity, quantity),
+                                      **values))
+
+
+def _per_atom_quantities(dataset) -> list[str]:
+    """The per-atom numbers of a run, which is what a colour can stand for."""
+    if dataset is None:
+        return []
+    structure = dataset.data[0] if _is_run(dataset) else dataset.data
+    arrays = getattr(structure, "arrays", {})
+    return sorted(name for name, values in arrays.items()
+                  if getattr(values, "dtype", None) is not None
+                  and values.dtype.kind in "fiub")
+
+
+def _is_run(dataset) -> bool:
+    """Whether this dataset is a trajectory, so one of its frames is drawn."""
+    return dataset is not None and hasattr(dataset.data, "frames")
+
+
+def _refill(combo: QComboBox, names: list[str], default: str) -> None:
+    """Offer `names`, keeping what is chosen when it is still one of them."""
+    wanted = combo.currentText()
+    combo.blockSignals(True)
+    combo.clear()
+    combo.addItems(names)
+    combo.setCurrentText(wanted if wanted in names else default)
+    combo.blockSignals(False)
+
+
+def _number(text: str, what: str):
+    """A number typed in a box, None when the box is empty."""
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        raise ValueError(f"{what} is a number, not {text!r}") from None
+
+
+# --- orbitals --------------------------------------------------------------
+
+
+class OrbitalPicker(Options):
+    """
+    Which orbital, and which spin channel: what both orbital plots start from.
+
+    The orbital is stepped through with a spin box rather than typed, because
+    that is what looking at orbitals is: HOMO, the one below, the one below
+    that. The label beside it says where one is.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.orbitals = None
+
+        self.mo = QSpinBox()
+        self.mo.setMaximumWidth(90)
+        self.mo.setToolTip("the orbital to show, counting from 0")
+        self.mo.valueChanged.connect(self._on_mo_changed)
+
+        self.where = QLabel()
+        self.where.setMinimumWidth(120)
+        self.where.setStyleSheet("color:#555")
+
+        self.spin = QComboBox()
+        self.spin.setMaximumWidth(70)
+        self.spin.setToolTip("spin channel; an open-shell run has two")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("orbital"))
+        layout.addWidget(self.mo)
+        layout.addWidget(self.where, 1)
+        layout.addWidget(self.spin)
+
+    def refresh(self, dataset) -> None:
+        """
+        Offer this calculation's orbitals, starting on the HOMO.
+
+        Starting there is the whole point: the frontier is what one looks at.
+        An orbital already chosen is kept, so that stepping through a run and
+        then coming back to it finds the same one - but only if there was a
+        run before, since an untouched spin box holds a 0 that means nothing.
+        """
+        before, self.orbitals = self.orbitals, getattr(dataset, "data", None)
+        if self.orbitals is None:
+            self.mo.setRange(0, 0)
+            self.where.clear()
+            return
+
+        last = max(self.orbitals.n_mo - 1, 0)
+        chosen = self.mo.value() if before is not None else None
+        if chosen is None or chosen > last:
+            chosen = self.orbitals.homo(0) or 0
+
+        self.mo.blockSignals(True)
+        self.mo.setRange(0, last)
+        self.mo.setValue(chosen)
+        self.mo.blockSignals(False)
+
+        names = ["α", "β"][:self.orbitals.n_spin] or ["α"]
+        wanted = self.spin.currentText()
+        self.spin.blockSignals(True)
+        self.spin.clear()
+        self.spin.addItems(names)
+        self.spin.setCurrentText(wanted if wanted in names else names[0])
+        self.spin.blockSignals(False)
+        self.spin.setEnabled(len(names) > 1)
+
+        self._on_mo_changed(self.mo.value())
+
+    def values(self) -> dict:
+        return {"mo": self.mo.value(), "spin": self.spin.currentIndex()}
+
+    def _on_mo_changed(self, index: int) -> None:
+        """Say where this orbital is: 'HOMO-1, -11.83 eV, 2.00 e'."""
+        if self.orbitals is None:
+            return
+        spin = max(self.spin.currentIndex(), 0)
+        parts = [self.orbitals.label(index, spin).split("(")[-1].rstrip(")")]
+
+        energy = self.orbitals.energy(index, spin)
+        if energy is not None:
+            parts.append(f"{energy:.2f} eV")
+        occupation = self.orbitals.occupation(index, spin)
+        if occupation is not None:
+            parts.append(f"{occupation:.2f} e")
+        self.where.setText(", ".join(part for part in parts if part))
+
+
+class Orbital3DPlotting(Options):
+    """How an orbital is drawn, once it has been chosen."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.colormap = QComboBox()
+        self.colormap.addItems(["weight", "viridis", "plasma", "gray"])
+        self.colormap.setToolTip(
+            "weight: grey where the orbital is not, red where it is"
+        )
+        self.style = QComboBox()
+        self.style.addItems(STYLES)
+
+        self.size = QCheckBox("size by weight")
+        self.size.setChecked(True)
+        self.size.setToolTip(
+            "draw the atoms carrying the orbital larger, which is what makes "
+            "it readable in a big system"
+        )
+        self.cell = QCheckBox("cell")
+        self.cell.setToolTip("draw the edges of the box, when there is one")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("colours"))
+        layout.addWidget(self.colormap, 1)
+        layout.addWidget(QLabel("style"))
+        layout.addWidget(self.style, 1)
+        layout.addWidget(self.size)
+        layout.addWidget(self.cell)
+
+    def values(self) -> dict:
+        return {
+            "colormap": self.colormap.currentText(),
+            "style": self.style.currentText(),
+            "size_by_weight": self.size.isChecked(),
+            "show_cell": self.cell.isChecked(),
+        }
+
+
+class OrbitalLevelsPlotting(Options):
+    """How much of the level diagram to show."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.window = QSpinBox()
+        self.window.setRange(0, 100000)
+        self.window.setValue(20)
+        self.window.setMaximumWidth(90)
+        self.window.setToolTip(
+            "how many orbitals either side of the frontier to draw; 0 draws "
+            "every one of them"
+        )
+
+        self.both = QCheckBox("both spins")
+        self.both.setChecked(True)
+        self.both.setToolTip("draw a column per spin channel, when there are two")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("frontier ±"))
+        layout.addWidget(self.window)
+        layout.addWidget(self.both)
+        layout.addStretch(1)
+
+    def refresh(self, dataset) -> None:
+        self.both.setEnabled(
+            dataset is not None and getattr(dataset.data, "n_spin", 1) > 1
+        )
+
+    def values(self) -> dict:
+        return {"window": self.window.value() or None,
+                "both": self.both.isChecked()}
+
+
+def draw_orbital(figure, runs, values) -> Outcome:
+    values = dict(values)
+    dataset = runs["atomic_orbitals"]
+    return Outcome(html=plot_orbital(dataset.data, mo=values.pop("mo"),
+                                     show=False, **values))
+
+
+def draw_levels(figure, runs, values) -> Outcome:
+    plot_levels(
+        runs["atomic_orbitals"].data,
+        mo=values["mo"],
+        spin=None if values["both"] else values["spin"],
+        window=values["window"],
+        figure=figure,
+    )
+    return Outcome()
+
+
+# --- the workflows ---------------------------------------------------------
+
+
+class ConvergenceRange(Options):
+    """What to look at, along what, and over which stretch of the run."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        # what tells an MD run has equilibrated, and what the workflow looks
+        # at when it is run from a script
+        self.quantities = QuantityChoice(default=("temperature", "potential"))
+        self.range = RangeRow()
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.quantities, 3)
+        layout.addWidget(QLabel("average over"))
+        layout.addWidget(self.range)
+
+    def refresh(self, dataset) -> None:
+        self.quantities.refresh(dataset)
+
+    def values(self) -> dict:
+        chosen = self.quantities.values()
+        return dict(self.range.values(),
+                    quantities=chosen["quantity"], x=chosen["x"])
+
+
+def run_convergence(figure, runs, values) -> Outcome:
+    result = check_convergence(
+        data=runs["thermodynamics"].data,
+        quantities=values["quantities"], x=values["x"],
+        cut=values["cut"], end=values["end"],
+    )
+    result.draw(figure=figure, title=values["title"], bins=values["bins"])
+    return Outcome(summary=result.summary)
+
+
+class SnapshotRange(Options):
+    """How many snapshots to pick, from which stretch, how far apart."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.count = QSpinBox()
+        self.count.setRange(1, 10000)
+        self.count.setValue(10)
+        self.count.setMaximumWidth(80)
+        self.count.setToolTip("how many snapshots to pick")
+
+        self.range = RangeRow()
+
+        self.spacing = QLineEdit("auto")
+        self.spacing.setMaximumWidth(80)
+        self.spacing.setToolTip(
+            "how far apart two snapshots must be, in frames: 'auto' uses the "
+            "correlation time of the volume, so that no two are the same "
+            "moment; 1 allows neighbours"
+        )
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("how many"))
+        layout.addWidget(self.count)
+        layout.addSpacing(12)
+        layout.addWidget(QLabel("average over"))
+        layout.addWidget(self.range)
+        layout.addSpacing(12)
+        layout.addWidget(QLabel("spaced by"))
+        layout.addWidget(self.spacing)
+        layout.addStretch(1)
+
+    def values(self) -> dict:
+        spacing = self.spacing.text().strip() or "auto"
+        if spacing.lower() != "auto":
+            try:
+                spacing = int(spacing)
+            except ValueError:
+                raise ValueError(
+                    f"the spacing is 'auto' or a number of frames, not "
+                    f"{spacing!r}"
+                ) from None
+        return dict(self.range.values(), n=self.count.value(), spacing=spacing)
+
+
+def run_snapshots(figure, runs, values) -> Outcome:
+    thermo = runs.get("thermodynamics")
+    result = average_volume_snapshots(
+        trajectory=runs["trajectory"].data,
+        thermodynamics=thermo.data if thermo is not None else None,
+        n=values["n"], cut=values["cut"], end=values["end"],
+        spacing=values["spacing"],
+    )
+    result.draw(figure=figure, title=values["title"], bins=values["bins"])
+    return Outcome(summary=result.summary, save=result.save)
+
+
+ANALYSES = [
+    Analysis(
+        key="thermodynamics",
+        label="Thermodynamic quantities",
+        structures=("thermodynamics",),
+        plotting=ThermoPlotting,
+        run=draw_thermo,
+    ),
+    Analysis(
+        key="convergence",
+        label="Check convergence",
+        structures=("thermodynamics",),
+        processing=ConvergenceRange,
+        plotting=FigureOptions,
+        run=run_convergence,
+    ),
+    Analysis(
+        key="molecule3d",
+        label="Structure in 3D (charges)",
+        structures=(("structure", "trajectory"),),
+        processing=FrameChoice,
+        plotting=Molecule3DPlotting,
+        run=draw_molecule,
+        canvas="page",
+    ),
+    Analysis(
+        key="snapshots",
+        label="Snapshots at the average volume",
+        structures=("trajectory", "thermodynamics"),
+        optional=("thermodynamics",),
+        processing=SnapshotRange,
+        plotting=FigureOptions,
+        run=run_snapshots,
+    ),
+    Analysis(
+        key="orbital3d",
+        label="Orbitals in 3D",
+        structures=("atomic_orbitals",),
+        processing=OrbitalPicker,
+        plotting=Orbital3DPlotting,
+        run=draw_orbital,
+        canvas="page",
+    ),
+    Analysis(
+        key="orbital_levels",
+        label="Orbital levels",
+        structures=("atomic_orbitals",),
+        processing=OrbitalPicker,
+        plotting=OrbitalLevelsPlotting,
+        run=draw_levels,
+    ),
+]
+
+
+def analysis(key: str) -> Analysis:
+    """The analysis of this name, for whatever knows only the key."""
+    found = next((one for one in ANALYSES if one.key == key), None)
+    if found is None:
+        raise LookupError(
+            f"there is no {key!r} analysis; there is "
+            f"{', '.join(one.key for one in ANALYSES)}"
+        )
+    return found

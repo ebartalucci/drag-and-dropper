@@ -49,6 +49,7 @@ def average_volume_snapshots(
     thermodynamics=None,
     n: int = 10,
     cut="auto",
+    end=None,
     spacing="auto",
     force_parse: bool = False,
     output_file=None,
@@ -73,9 +74,10 @@ def average_volume_snapshots(
         Runs already parsed, when the reading is done elsewhere.
     n
         How many snapshots to pick.
-    cut
-        Where equilibration ends: 'auto' (default), a fraction of the run, or
-        a frame number.
+    cut, end
+        The range the average - and so the snapshots - come from: where
+        equilibration ends ('auto', a fraction, or a frame number) and where
+        the run stops counting (None for its end, a fraction, or a frame).
     spacing
         How far apart the snapshots must be, in frames: 'auto' uses the
         correlation time of the volume, 1 allows neighbours.
@@ -109,7 +111,7 @@ def average_volume_snapshots(
         codes = {"trajectory": _code_of(trajectory)}
 
     report = closest_to_average(trajectory, thermodynamics,
-                                n=n, cut=cut, spacing=spacing)
+                                n=n, cut=cut, end=end, spacing=spacing)
     frames = [trajectory[snapshot.frame] for snapshot in report.snapshots]
     numbers = [snapshot.frame for snapshot in report.snapshots]
 
@@ -154,6 +156,7 @@ def _numbers(report) -> dict:
         "error": report.error,
         "unit": report.unit,
         "cut": report.cut,
+        "end": report.end,
         "n_averaged": report.n,
         "source": report.source,
         "spacing": report.spacing,

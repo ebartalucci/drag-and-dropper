@@ -35,6 +35,7 @@ def plot_convergence(
     *,
     x: str = "time",
     cut="auto",
+    end=None,
     bins: int = 40,
     figure=None,
     output_file=None,
@@ -51,7 +52,7 @@ def plot_convergence(
         cannot be drawn.
     thermo
         The run, when `data` is an analysis.
-    quantities, x, cut
+    quantities, x, cut, end
         As in `analysers.convergence`, when the analysis is done here.
     bins
         How many bars the distribution is drawn with.
@@ -68,7 +69,7 @@ def plot_convergence(
     """
     import matplotlib.pyplot as plt
 
-    report, thermo = _both(data, thermo, quantities, x, cut)
+    report, thermo = _both(data, thermo, quantities, x, cut, end)
     axis = _axis(thermo, report.x)
     rows = list(report)
 
@@ -86,7 +87,8 @@ def plot_convergence(
     for (series, distribution), quantity in zip(axes, rows):
         values = np.asarray(thermo.get(quantity.name), dtype=float)
         _draw_series(series, axis, values, quantity, report)
-        _draw_distribution(distribution, values[quantity.cut:], quantity, bins)
+        _draw_distribution(distribution, values[quantity.cut:quantity.end],
+                           quantity, bins)
 
     axes[-1][0].set_xlabel(_label(report.x, report.x_unit))
     axes[-1][1].set_xlabel("counts")
@@ -105,17 +107,22 @@ def plot_convergence(
 def _draw_series(axis, along, values, quantity, report) -> None:
     """One quantity along the run, with what was thrown away greyed out."""
     cut = quantity.cut
+    end = len(values) if quantity.end is None else quantity.end
     axis.plot(along[:cut + 1], values[:cut + 1], lw=0.7, color=DISCARDED)
-    axis.plot(along[cut:], values[cut:], lw=0.7, color=OCCUPIED)
+    axis.plot(along[cut:end], values[cut:end], lw=0.7, color=OCCUPIED)
+    axis.plot(along[end - 1:], values[end - 1:], lw=0.7, color=DISCARDED)
 
     axis.axhline(quantity.mean, color=CURVE, lw=1.0)
     axis.axhspan(quantity.mean - quantity.std, quantity.mean + quantity.std,
                  color=CURVE, alpha=0.10)
     if cut:
         axis.axvline(quantity.cut_at, color="#444444", lw=0.8, ls="--")
-        axis.annotate(f"equilibrated  {quantity.cut / (cut + quantity.n):.0%}",
+        share = quantity.cut / max(quantity.frames or end, 1)
+        axis.annotate(f"equilibrated  {share:.0%}",
                       (quantity.cut_at, axis.get_ylim()[1]), fontsize=7,
                       va="top", ha="left", color="#444444")
+    if quantity.end_at is not None:
+        axis.axvline(quantity.end_at, color="#444444", lw=0.8, ls="--")
 
     axis.set_ylabel(_label(quantity.name, quantity.unit))
     axis.grid(alpha=0.25)
@@ -147,7 +154,7 @@ def _draw_distribution(axis, tail, quantity, bins: int) -> None:
     axis.grid(alpha=0.2)
 
 
-def _both(data, thermo, quantities, x, cut):
+def _both(data, thermo, quantities, x, cut, end=None):
     """The analysis and the run behind it, whichever of them was given."""
     if isinstance(data, Convergence):
         if thermo is None:
@@ -160,7 +167,7 @@ def _both(data, thermo, quantities, x, cut):
     run = data if thermo is None else thermo
     if run is None:
         raise ValueError("there is no run to look at")
-    return convergence(run, quantities, x=x, cut=cut), run
+    return convergence(run, quantities, x=x, cut=cut, end=end), run
 
 
 def _axis(thermo, x: str) -> np.ndarray:

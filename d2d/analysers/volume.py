@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .convergence import (
+    averaging_end,
     burn_in,
     equilibration_cut,
     settles,
@@ -65,7 +66,10 @@ class VolumeReport:
 
     cut: int = 0                # frames of the run dropped as equilibration
     cut_at: float | None = None # where that is on the run's own axis
+    end: int | None = None      # where the average stops, None for the end
+    end_at: float | None = None # where that is on the run's own axis
     n: int = 0                  # frames the average was taken over
+    series_length: int = 0      # frames the volume series holds altogether
     source: str = ""            # what the volume series came from
     settled: bool = True        # whether what was averaged holds still
 
@@ -88,7 +92,8 @@ class VolumeReport:
             f"average volume  {self.average:.2f} +/- {self.std:.2f} {self.unit}"
             f"   (mean to within {self.error:.2f})",
             f"                over {self.n} frames after the first {self.cut}"
-            f", from the {self.source}",
+            + (f", up to frame {self.end}" if self.end is not None else "")
+            + f", from the {self.source}",
         ]
         if not self.settled:
             lines.append(
@@ -124,7 +129,8 @@ def frame_volumes(trajectory) -> np.ndarray:
     return np.asarray(volumes, dtype=float)
 
 
-def average_volume(trajectory=None, thermo=None, *, cut="auto") -> VolumeReport:
+def average_volume(trajectory=None, thermo=None, *, cut="auto",
+                   end=None) -> VolumeReport:
     """
     What the box settled to.
 
@@ -139,19 +145,24 @@ def average_volume(trajectory=None, thermo=None, *, cut="auto") -> VolumeReport:
     cut
         Where equilibration ends: 'auto' (default) finds it, a fraction of the
         run (0.2), or a frame of the series it is taken over.
+    end
+        Where the averaging stops: None (default) is the end of the run, a
+        fraction of it (0.8), or a frame of the series. Together with `cut` it
+        is the range the average - and so the snapshots - come from.
 
     Returns
     -------
     VolumeReport, without snapshots; `closest_to_average` adds those.
     """
     series, axis, source, metadata = _series(trajectory, thermo)
-    start = _cut_of(series, cut)
-    tail = series[start:]
+    stop = averaging_end(series, end)
+    start = _cut_of(series[:stop], cut)
+    tail = series[start:stop]
 
     if not len(tail):
         raise ValueError(
-            f"nothing is left of this run after a cut of {cut!r}: it has "
-            f"{len(series)} frames"
+            f"nothing is left of this run between a cut of {cut!r} and an end "
+            f"of {end!r}: it has {len(series)} frames"
         )
 
     independent = max(len(tail) / statistical_inefficiency(tail), 1.0)
@@ -162,7 +173,11 @@ def average_volume(trajectory=None, thermo=None, *, cut="auto") -> VolumeReport:
         error=float(np.std(tail)) / np.sqrt(independent),
         cut=int(start),
         cut_at=float(axis[start]) if axis is not None else None,
+        end=None if stop >= len(series) else int(stop),
+        end_at=(float(axis[stop - 1])
+                if axis is not None and stop < len(series) else None),
         n=len(tail),
+        series_length=len(series),
         source=source,
         metadata=metadata,
     )
@@ -174,6 +189,7 @@ def closest_to_average(
     *,
     n: int = 10,
     cut="auto",
+    end=None,
     spacing="auto",
 ) -> VolumeReport:
     """
@@ -189,6 +205,8 @@ def closest_to_average(
         How many snapshots to pick.
     cut
         Where equilibration ends; snapshots are taken only after it.
+    end
+        Where the run stops counting; snapshots are taken only before it.
     spacing
         How far apart the snapshots must be, in frames: 'auto' (default) uses
         the correlation time of the volume, so that no two are views of the
@@ -200,17 +218,19 @@ def closest_to_average(
     frames to choose from it is relaxed rather than the list left short, and
     what was used ends up in `spacing`.
     """
-    report = average_volume(trajectory, thermo, cut=cut)
+    report = average_volume(trajectory, thermo, cut=cut, end=end)
     volumes = frame_volumes(trajectory)
 
     first = _first_frame(trajectory, report)
-    eligible = np.arange(first, len(volumes))
+    last = _last_frame(trajectory, report)
+    eligible = np.arange(first, min(last, len(volumes)))
     if not len(eligible):
         raise ValueError(
-            "no frame is left after equilibration: give a smaller cut"
+            "no frame is left between the cut and the end of the range: "
+            "give a smaller cut, or a later end"
         )
 
-    apart = _spacing(volumes[first:], spacing)
+    apart = _spacing(volumes[first:last], spacing)
     chosen, apart = _spread(eligible, np.abs(volumes[eligible] - report.average),
                             n, apart)
 
@@ -303,8 +323,32 @@ def _first_frame(trajectory, report: VolumeReport) -> int:
             return after[0] if after else max(len(trajectory) - 1, 0)
 
     # nothing says when a frame happened: fall back on the same fraction
-    fraction = report.cut / max(report.cut + report.n, 1)
+    fraction = report.cut / max(report.series_length or report.cut + report.n, 1)
     return int(len(trajectory) * fraction)
+
+
+def _last_frame(trajectory, report: VolumeReport) -> int:
+    """
+    One past the last frame of the trajectory the snapshots may come from.
+
+    The mirror of `_first_frame`, and carried over the same way. A range left
+    open at the top is the whole run, which is what it was before there was a
+    range at all.
+    """
+    if report.end is None:
+        return len(trajectory)
+    if report.end_at is None or report.source == "trajectory":
+        return min(report.end, len(trajectory))
+
+    for name in ("time", "step"):
+        marks = [_of(frame, name) for frame in trajectory]
+        if all(mark is not None for mark in marks):
+            beyond = [index for index, mark in enumerate(marks)
+                      if mark > report.end_at]
+            return beyond[0] if beyond else len(trajectory)
+
+    fraction = report.end / max(report.series_length, 1)
+    return max(int(len(trajectory) * fraction), 1)
 
 
 def _spacing(volumes, spacing) -> int:

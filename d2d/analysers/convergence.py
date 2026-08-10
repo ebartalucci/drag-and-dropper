@@ -51,7 +51,10 @@ class Quantity:
     drift: float = 0.0          # the slope of a straight line, per picosecond
     cut: int = 0                # frame the run settled at, 0 for 'from the start'
     cut_at: float = 0.0         # the same on the x axis, usually a time in fs
-    n: int = 0                  # frames after the cut
+    end: int | None = None      # frame the average stops at, None for the end
+    end_at: float | None = None # the same on the x axis
+    n: int = 0                  # frames the average was taken over
+    frames: int = 0             # frames the run holds altogether
     independent: float = 0.0    # how many of those count as independent
     skew: float = 0.0
     kurtosis: float = 0.0       # excess: 0 is a gaussian
@@ -83,10 +86,11 @@ class Quantity:
             f"{'':<14} drift {self.drift:+.3g}{unit}/ps"
             + ("  - still going somewhere" if self.drifting else ""),
         ]
-        total = self.cut + self.n
+        total = self.frames or self.cut + self.n
         lines.append(
             f"{'':<14} equilibrated after frame {self.cut} of {total} "
             f"({self.cut / max(total, 1):.0%})"
+            + (f", averaged to frame {self.end}" if self.end is not None else "")
             + ("" if self.settled else "  - and what is left still wanders")
         )
         lines.append(
@@ -132,6 +136,7 @@ def convergence(
     *,
     x: str = "time",
     cut="auto",
+    end=None,
 ) -> Convergence:
     """
     Look at a run and say whether it has settled.
@@ -150,6 +155,11 @@ def convergence(
     cut
         Where equilibration ends: 'auto' (default) finds it per quantity, a
         fraction (0.2 = drop the first fifth), or a frame number.
+    end
+        Where the averaging stops: None (default) is the end of the run, a
+        fraction (0.8 = stop four fifths of the way in), or a frame number.
+        What to reach for when the tail of a run should not count - a job that
+        was killed, a restart written into the same file.
 
     Returns
     -------
@@ -164,7 +174,7 @@ def convergence(
             continue
         values = np.asarray(thermo.get(name), dtype=float)
         found[name] = _look_at(name, values, axis,
-                               _unit_of(thermo, name), cut)
+                               _unit_of(thermo, name), cut, end)
 
     if not found:
         raise KeyError(
@@ -176,10 +186,17 @@ def convergence(
                        metadata=dict(getattr(thermo, "metadata", {})))
 
 
-def _look_at(name, values, axis, unit, cut) -> Quantity:
+def _look_at(name, values, axis, unit, cut, end=None) -> Quantity:
     """Everything worth saying about one quantity."""
-    start = _cut_of(values, cut)
-    tail, along = values[start:], axis[start:]
+    stop = averaging_end(values, end)
+    start = _cut_of(values[:stop], cut)
+    tail, along = values[start:stop], axis[start:stop]
+
+    if not len(tail):
+        raise ValueError(
+            f"nothing of {name} is left between a cut of {cut!r} and an end "
+            f"of {end!r}: the run has {len(values)} frames"
+        )
 
     inefficiency = statistical_inefficiency(tail)
     independent = max(len(tail) / inefficiency, 1.0)
@@ -194,7 +211,11 @@ def _look_at(name, values, axis, unit, cut) -> Quantity:
         drift=drift(along, tail),
         cut=int(start),
         cut_at=float(axis[start]) if len(axis) else 0.0,
+        end=None if stop >= len(values) else int(stop),
+        end_at=(float(axis[stop - 1]) if len(axis) and stop < len(values)
+                else None),
         n=len(tail),
+        frames=len(values),
         independent=independent,
         skew=_moment(tail, 3),
         kurtosis=_moment(tail, 4) - 3.0,
@@ -343,6 +364,28 @@ def _cut_of(values, cut) -> int:
     if isinstance(cut, float) and 0.0 <= cut < 1.0:
         return int(len(values) * cut)
     return int(cut)
+
+
+def averaging_end(values, end) -> int:
+    """
+    Where the averaging stops: the end of the run, or where it was told to.
+
+    The mirror of `_cut_of`, and read the same way: a fraction is a fraction
+    of the run, an integer a frame, and a negative one counts from the end.
+    """
+    n = len(values)
+    if end is None or (isinstance(end, str) and end.strip().lower() == "auto"):
+        return n
+    if isinstance(end, str):
+        raise ValueError(f"end is None, a fraction or a frame, not {end!r}")
+
+    if isinstance(end, float) and 0.0 < end <= 1.0:
+        stop = int(round(n * end))
+    else:
+        stop = int(end)
+        if stop < 0:
+            stop += n
+    return max(min(stop, n), 1)
 
 
 def _candidates(n: int):

@@ -1,10 +1,14 @@
 """
-What the window knows: the project folder, the code being looked at, and the
-runs loaded so far.
+What the window knows: the projects, the folder being looked at, and the runs
+loaded so far.
 
-One Session is shared by every tab, so a run loaded in Project is there to be
-plotted in Plot, and a tab left and come back to finds things as they were.
-Tabs listen to the signals rather than reaching into each other.
+One Session is shared by every tab, so a project started in Lab deck is there
+to be analysed in Analysis, and a tab left and come back to finds things as
+they were. Tabs listen to the signals rather than reaching into each other.
+
+The projects themselves are the library's own (see `d2d.projects`): the window
+holds one registry, reads it at startup and writes it back as things change,
+which is what makes a project still be there tomorrow.
 """
 from __future__ import annotations
 
@@ -15,6 +19,8 @@ import numpy as np
 from PyQt5.QtCore import QObject, pyqtSignal
 
 from ..parsers import available, parse
+from ..projects import Project, Projects
+from ..workflows import detect
 
 
 @dataclass
@@ -90,12 +96,14 @@ class Dataset:
 class Session(QObject):
     """The state of the window, and who to tell when it changes."""
 
-    project_changed = pyqtSignal(object)   # Path
+    project_changed = pyqtSignal(object)   # Path: the folder now being read
+    projects_changed = pyqtSignal()        # one was added, removed or edited
     software_changed = pyqtSignal(str)
-    datasets_changed = pyqtSignal()
+    datasets_changed = pyqtSignal()        # the runs there are to work on
     message = pyqtSignal(str)              # goes to the status bar
 
-    def __init__(self, project_dir=None, software: str | None = None):
+    def __init__(self, project_dir=None, software: str | None = None,
+                 projects: Projects | None = None):
         super().__init__()
         self._project_dir = Path(project_dir or Path.cwd()).expanduser().resolve()
         catalogue = available()
@@ -104,7 +112,45 @@ class Session(QObject):
         codes = [code for code, builds in sorted(catalogue.items())
                  if "thermodynamics" in builds] or sorted(catalogue)
         self._software = (software or codes[0]).strip().lower()
+
         self.datasets: dict[str, Dataset] = {}
+        self.projects = Projects() if projects is None else projects
+        self.project: Project | None = self.projects.by_path(self._project_dir)
+
+        # what the folder in use looks like it holds, and which of those have
+        # already been read - so that a run is parsed once however many panels
+        # ask for it
+        self.found: list = []
+        self._read: dict[tuple, str] = {}
+        self.look()
+
+    # ------------------------------------------------------------- projects
+
+    def use(self, project: Project | None, folder=None) -> None:
+        """
+        Work on this project, and on a folder of it when one is given.
+
+        The folder is where runs are looked for; it is the project itself
+        unless a subfolder was chosen, which is what a project holding one
+        folder per run needs.
+        """
+        self.project = project
+        wanted = folder if folder is not None else (
+            project.path if project is not None else None
+        )
+        if wanted is not None:
+            self.project_dir = wanted
+        else:
+            self.look()
+        self.projects_changed.emit()
+
+    def save_project(self, project: Project) -> None:
+        """Write a project that has been edited, and say it changed."""
+        project.touch()
+        self.projects.save_one(project)
+        self.projects_changed.emit()
+
+    # -------------------------------------------------------------- folders
 
     @property
     def project_dir(self) -> Path:
@@ -116,6 +162,7 @@ class Session(QObject):
         if folder == self._project_dir:
             return
         self._project_dir = folder
+        self.look()
         self.project_changed.emit(folder)
 
     @property
@@ -129,6 +176,22 @@ class Session(QObject):
             return
         self._software = code
         self.software_changed.emit(code)
+
+    # ----------------------------------------------------------------- runs
+
+    def look(self, saved_first: bool = True) -> list:
+        """
+        Look at the folder in use and say what could be read from it.
+
+        Nothing is parsed here - this is the glob, not the read - so it costs
+        nothing to do on every change of folder.
+        """
+        try:
+            self.found = detect(self._project_dir, saved_first=saved_first)
+        except (OSError, ValueError):
+            self.found = []
+        self.datasets_changed.emit()
+        return self.found
 
     def load(
         self,
@@ -154,22 +217,61 @@ class Session(QObject):
             options=dict(options),
         )
         self.datasets[name] = dataset
+        self._read[_key(software, structure, dataset.files)] = name
         self.datasets_changed.emit()
         return dataset
 
+    def load_found(self, candidate, **options) -> Dataset:
+        """
+        Read one of the ways of reading a folder, once.
+
+        A candidate already read is handed back rather than parsed again: four
+        panels looking at the same trajectory read it once between them.
+        """
+        already = self.read_as(candidate)
+        if already is not None:
+            return already
+
+        name = self.unique_name(
+            Path(next(iter(candidate.files.values()))).stem
+            if candidate.files else candidate.structure
+        )
+        return self.load(name, candidate.software, candidate.structure,
+                         dict(candidate.files), **options)
+
+    def read_as(self, candidate) -> Dataset | None:
+        """The run one of the folder's candidates was read into, if it was."""
+        name = self._read.get(
+            _key(candidate.software, candidate.structure, candidate.files)
+        )
+        return self.datasets.get(name) if name else None
+
     def remove(self, name: str) -> None:
         if self.datasets.pop(name, None) is not None:
+            self._read = {key: kept for key, kept in self._read.items()
+                          if kept != name}
             self.datasets_changed.emit()
 
     def of_structure(self, structure) -> list[Dataset]:
         """
-        The loaded runs a plotter of this kind can work on.
+        The loaded runs an analysis of this kind can work on.
 
         One core data structure, or several: a 3D view draws a Structure and
         just as well one frame of a Trajectory.
         """
         wanted = {structure} if isinstance(structure, str) else set(structure)
         return [d for d in self.datasets.values() if d.structure in wanted]
+
+    def unread(self) -> list:
+        """
+        What the folder holds that nothing has read yet, with its place kept.
+
+        (index in `found`, the candidate), so that whoever offers them can
+        point back at the one that was chosen even as runs are read.
+        """
+        return [(index, candidate)
+                for index, candidate in enumerate(self.found)
+                if self.read_as(candidate) is None]
 
     def unique_name(self, wanted: str) -> str:
         """`wanted`, or 'wanted (2)' when that one is taken."""
@@ -178,3 +280,9 @@ class Session(QObject):
             count += 1
             name = f"{wanted} ({count})"
         return name
+
+
+def _key(software: str, structure: str, files) -> tuple:
+    """What makes two ways of reading the same files the same run."""
+    return (software, structure,
+            tuple(sorted((role, str(path)) for role, path in files.items())))

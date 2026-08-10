@@ -97,15 +97,19 @@ def _draw_run(axis, volumes, report) -> None:
     """The box along the run, with the snapshots marked where they fall."""
     frames = np.arange(len(volumes))
     first = _first(volumes, report)
+    last = _last(volumes, report)
 
     axis.plot(frames[:first + 1], volumes[:first + 1], lw=0.7, color=DISCARDED)
-    axis.plot(frames[first:], volumes[first:], lw=0.7, color=OCCUPIED)
+    axis.plot(frames[first:last], volumes[first:last], lw=0.7, color=OCCUPIED)
+    axis.plot(frames[last - 1:], volumes[last - 1:], lw=0.7, color=DISCARDED)
 
     axis.axhline(report.average, color=AVERAGE, lw=1.0)
     axis.axhspan(report.average - report.std, report.average + report.std,
                  color=AVERAGE, alpha=0.10)
     if first:
         axis.axvline(first, color="#444444", lw=0.8, ls="--")
+    if last < len(volumes):
+        axis.axvline(last, color="#444444", lw=0.8, ls="--")
 
     if report.snapshots:
         picked = [snapshot.frame for snapshot in report.snapshots]
@@ -122,7 +126,7 @@ def _draw_run(axis, volumes, report) -> None:
 def _draw_distribution(axis, volumes, report, bins: int) -> None:
     """What the box settled into, on the same axis as the run beside it."""
     first = _first(volumes, report)
-    tail = volumes[first:]
+    tail = volumes[first:_last(volumes, report)]
 
     axis.hist(tail, bins=bins, orientation="horizontal", density=True,
               color=OCCUPIED, alpha=0.65)
@@ -142,6 +146,15 @@ def _first(volumes, report) -> int:
     if report.snapshots:
         return min(int(report.cut), min(s.frame for s in report.snapshots))
     return min(int(report.cut), max(len(volumes) - 1, 0))
+
+
+def _last(volumes, report) -> int:
+    """One past the last frame that counted, the whole run when there is no end."""
+    if report.end is None:
+        return len(volumes)
+    if report.snapshots:
+        return max(int(report.end), max(s.frame for s in report.snapshots) + 1)
+    return min(int(report.end), len(volumes))
 
 
 def _title(report) -> str:

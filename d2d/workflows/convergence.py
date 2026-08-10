@@ -36,6 +36,7 @@ def check_convergence(
     quantities=QUANTITIES,
     x: str = "time",
     cut="auto",
+    end=None,
     force_parse: bool = False,
     output_file=None,
     **options,
@@ -56,8 +57,10 @@ def check_convergence(
         What to look at; the temperature and the potential energy by default.
     x
         What the run is measured along, 'time' by default.
-    cut
-        Where equilibration ends: 'auto', a fraction, or a frame number.
+    cut, end
+        The range the average is taken over: where equilibration ends
+        ('auto', a fraction, or a frame number) and where the run stops
+        counting (None for its end, a fraction, or a frame number).
     force_parse
         Read the code's own files even when a saved run is there. What to use
         when the run has grown since it was saved.
@@ -77,7 +80,7 @@ def check_convergence(
     thermo, files, software = _run_to_look_at(
         folder, files, software, data, force_parse, options
     )
-    report = convergence(thermo, quantities, x=x, cut=cut)
+    report = convergence(thermo, quantities, x=x, cut=cut, end=end)
 
     def draw(figure=None, **drawing):
         from ..plotters.convergence import plot_convergence
@@ -141,6 +144,7 @@ def _numbers(report) -> dict:
                 "drift_per_ps": quantity.drift,
                 "cut": quantity.cut,
                 "cut_at": quantity.cut_at,
+                "end": quantity.end,
                 "n": quantity.n,
                 "independent": quantity.independent,
                 "skew": quantity.skew,
