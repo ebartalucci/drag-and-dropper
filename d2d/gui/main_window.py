@@ -11,10 +11,12 @@ import sys
 
 from PyQt5.QtWidgets import QApplication, QMainWindow, QTabWidget
 
+from . import web
 from .plot_tab import PlotTab
 from .project_tab import ProjectTab
 from .session import Session
 from .widgets import Placeholder
+from .workflow_tab import WorkflowTab
 
 ANALYSIS_TEXT = """
 Analysis of the loaded runs will live here: averages and drifts over a chosen
@@ -44,6 +46,7 @@ class MainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.addTab(ProjectTab(session), "Project")
         tabs.addTab(PlotTab(session), "Plot")
+        tabs.addTab(WorkflowTab(session), "Workflow")
         tabs.addTab(Placeholder("Analysis", ANALYSIS_TEXT), "Analysis")
         tabs.addTab(Placeholder("Input", INPUT_TEXT), "Input")
         self.setCentralWidget(tabs)
@@ -54,6 +57,9 @@ class MainWindow(QMainWindow):
 
 def run(project_dir=None, software: str | None = None) -> int:
     """Open the window and hand control to Qt; returns the exit code."""
+    # a 3D view is a page shown by Qt WebEngine, which has to be told to share
+    # its OpenGL contexts before the QApplication is made, or not at all
+    web.prepare()
     app = QApplication.instance() or QApplication(sys.argv[:1])
     session = Session(project_dir, software)
     window = MainWindow(session)

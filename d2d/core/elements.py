@@ -33,6 +33,9 @@ SYMBOLS = (
 # lowercase symbol -> symbol, so 'PB', 'pb' and 'Pb' all come back as 'Pb'
 _BY_LOWER = {name.lower(): name for name in SYMBOLS}
 
+# symbol -> atomic number, which is its place in the table above
+_NUMBERS = {name: index + 1 for index, name in enumerate(SYMBOLS)}
+
 # Names a code may write for something that is not a chemical element.
 _NOT_ELEMENTS = {"x", "xx", "du", "dummy", "lp", "tv", "m", "mw", "d"}
 
@@ -46,6 +49,19 @@ def symbol(name: str | None) -> str | None:
     if not name:
         return None
     return _BY_LOWER.get(name.strip().lower())
+
+
+def atomic_number(name: str | None) -> int | None:
+    """
+    How many protons an atom has, None when its name is not an element.
+
+    Takes whatever a file calls the atom, as `guess_symbol` does, so a Bader
+    analysis of an all-electron calculation can be turned into charges without
+    anyone having to write the periodic table out:
+
+        atomic_number('S') -> 16,  atomic_number('CL1') -> 17
+    """
+    return _NUMBERS.get(symbol(name) or guess_symbol(name) or "")
 
 
 def guess_symbol(name: str | None) -> str | None:

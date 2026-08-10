@@ -161,9 +161,15 @@ class Session(QObject):
         if self.datasets.pop(name, None) is not None:
             self.datasets_changed.emit()
 
-    def of_structure(self, structure: str) -> list[Dataset]:
-        """The loaded runs a plotter of this kind can work on."""
-        return [d for d in self.datasets.values() if d.structure == structure]
+    def of_structure(self, structure) -> list[Dataset]:
+        """
+        The loaded runs a plotter of this kind can work on.
+
+        One core data structure, or several: a 3D view draws a Structure and
+        just as well one frame of a Trajectory.
+        """
+        wanted = {structure} if isinstance(structure, str) else set(structure)
+        return [d for d in self.datasets.values() if d.structure in wanted]
 
     def unique_name(self, wanted: str) -> str:
         """`wanted`, or 'wanted (2)' when that one is taken."""

@@ -2,8 +2,12 @@
 Parsers for CP2K output files.
 
 Readers, each taking the exact path of one file:
-    read_cell  -- *.cell  files written by MOTION%PRINT%CELL   (NPT box evolution)
-    read_ener  -- *.ener  files written by MOTION%PRINT%ENERGY (MD energetics)
+    read_cell      -- *.cell  written by MOTION%PRINT%CELL   (NPT box evolution)
+    read_ener      -- *.ener  written by MOTION%PRINT%ENERGY (MD energetics)
+    read_ao_labels -- *-ao_matrices-*.Log written by DFT%PRINT%AO_MATRICES:
+                      which atom and which basis function every AO row is
+    read_wfn       -- *-RESTART.wfn, the MO coefficients, their energies and
+                      their occupations, as unformatted Fortran records
 
 Both files are plain column-formatted text with a single '#' header line.
 CP2K *appends* to them when a run is restarted, so the same step can appear
@@ -20,9 +24,11 @@ and the file carries no box of its own along an NPT run, so the box comes from
 the '.cell' file, matched to the frames on the step.
 
 Core data structures, called through `parsers.parse`:
-    thermodynamics -- from the 'ener' file
-    trajectory     -- from the 'pos' file, and the 'cell' file when there is one
-    structure      -- one frame of the same
+    thermodynamics  -- from the 'ener' file
+    trajectory      -- from the 'pos' file, and the 'cell' file when there is one
+    structure       -- one frame of the same
+    atomic_orbitals -- from the 'wfn' restart, the 'ao' matrix print that names
+                       its rows, and the structure file the run was done on
 """
 from __future__ import annotations
 
@@ -32,11 +38,27 @@ import warnings
 
 import numpy as np
 
+from ..core.atomic_orbitals import AtomicOrbitals
 from ..core.structure import Structure
 from ..core.thermodynamics import Thermodynamics
 from ..core.trajectory import Trajectory
-from ..core.units import convert
-from .structures import read_trajectory
+from ..core.units import canonical_unit, convert
+from .structures import read_structure, read_trajectory
+
+# What a CP2K run leaves in its folder: role -> what the file is called, for
+# whatever wants to find one on its own (see workflows.detect). A role with
+# several shapes takes a tuple, and a role nothing matches is simply not found,
+# which is what makes an optional one optional.
+FILES = {
+    "thermodynamics": {"ener": "*.ener"},
+    "trajectory": {"pos": ("*-pos-*.xyz", "*-pos-*.pdb", "*-pos-*.dcd"),
+                   "cell": "*.cell"},
+    "structure": {"pos": ("*-pos-*.xyz", "*-pos-*.pdb", "*-pos-*.dcd"),
+                  "cell": "*.cell"},
+    "atomic_orbitals": {"wfn": "*-RESTART.wfn",
+                        "ao": "*ao_matrices*.Log",
+                        "topology": ("*.pdb", "*.xyz")},
+}
 
 # CP2K native units for these two files
 _CELL_UNITS = {"time": "fs", "cell": "Angstrom", "volume": "Angstrom^3"}
@@ -153,6 +175,224 @@ def read_ener(path: str | Path, dedupe_restarts: bool = True) -> dict:
     }
 
 
+# --- orbitals: the AO matrix print, and the wavefunction restart -----------
+
+
+def read_ao_labels(path: str | Path, matrix: str | None = None) -> dict:
+    """
+    Parse the AO labels out of a printed CP2K AO matrix.
+
+    DFT%PRINT%AO_MATRICES writes matrices over the basis functions, each row
+    headed by the atom and the atomic orbital it belongs to::
+
+        1    1  N     2s        1.864528     0.072780
+        2    1  N     3s        0.072780     0.002841
+        3    1  N     3py       0.000000     0.000000
+
+    Only that heading is read, and only from the first block of columns, which
+    is where every row appears once: the numbers are never needed, so a 20 MB
+    per-iteration dump costs a fraction of a second.
+
+    Parameters
+    ----------
+    path
+        The '*-ao_matrices-*.Log' file.
+    matrix
+        Which printed matrix to read the labels from ('OVERLAP MATRIX',
+        'DENSITY MATRIX', 'KOHN-SHAM MATRIX'). None takes the first there is;
+        they all name their rows the same way.
+
+    Returns
+    -------
+    dict with keys
+        'atom'    : (n_ao,) int  atom of each row, 0-based
+        'species' : (n_ao,) str  element of that atom
+        'ao'      : (n_ao,) str  name of the basis function, '2s', '4d-2', ...
+        'matrix'  : str          which matrix the labels came from
+        'metadata': dict
+    """
+    path = Path(path)
+    labels: dict[int, tuple[int, str, str]] = {}
+    atom = species = None
+    read = matrix is None
+    found = matrix is None
+    came_from = matrix or ""
+
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            if "MATRIX" in line.upper():
+                if matrix and matrix.upper() in line.upper():
+                    read = found = True
+                    came_from = line.strip()
+                    labels.clear()
+                    atom = species = None
+                elif labels:
+                    break                  # the next matrix starts; done
+                elif read:
+                    came_from = line.strip()
+                continue
+            if not read:
+                continue
+
+            fields = line.split()
+            if len(fields) < 2 or all(f.isdigit() for f in fields):
+                continue                   # blank, or a row of column numbers
+            try:
+                row = int(fields[0])
+            except ValueError:
+                continue
+            if row in labels:
+                break                      # the second block of columns; done
+
+            if (len(fields) >= 4 and fields[1].isdigit() and fields[2].isalpha()
+                    and _is_ao(fields[3])):
+                atom, species, name = int(fields[1]), fields[2], fields[3]
+            elif atom is not None and _is_ao(fields[1]):
+                name = fields[1]           # a row of the same atom as above
+            else:
+                continue
+            labels[row] = (atom - 1, species.capitalize(), name)
+
+    if not labels or not found:
+        raise ValueError(
+            f"{path}: {matrix!r} is not printed here" if matrix else
+            f"{path}: no printed AO matrix here"
+            + f"; it holds: {', '.join(list_matrices(path)) or 'none at all'}"
+        )
+
+    n_ao = max(labels)
+    missing = [row for row in range(1, n_ao + 1) if row not in labels]
+    if missing:
+        raise ValueError(
+            f"{path}: {len(missing)} of the {n_ao} AO rows are not in the "
+            f"printed matrix, the first being row {missing[0]}"
+        )
+
+    rows = [labels[row] for row in range(1, n_ao + 1)]
+    return {
+        "atom": np.array([row[0] for row in rows], dtype=int),
+        "species": [row[1] for row in rows],
+        "ao": [row[2] for row in rows],
+        "matrix": came_from,
+        "metadata": {"source": str(path), "code": "CP2K",
+                     "file_type": "ao_matrices", "n_ao": n_ao},
+    }
+
+
+def list_matrices(path: str | Path) -> list[str]:
+    """The AO matrices printed in a file, in the order they come."""
+    names = []
+    try:
+        with open(path, errors="replace") as handle:
+            for line in handle:
+                text = line.strip()
+                if "MATRIX" in text.upper() and len(text) < 80:
+                    if text not in names:
+                        names.append(text)
+    except OSError:
+        pass
+    return names
+
+
+def read_wfn(path: str | Path) -> dict:
+    """
+    Parse a CP2K wavefunction restart, '*-RESTART.wfn'.
+
+    Unformatted Fortran records, in the order CP2K writes them: a header of
+    (n_atom, n_spin, n_ao, n_set_max, n_shell_max), three records describing
+    the basis, then per spin channel a header of (n_mo, homo, lfomo,
+    n_electron), one record holding the eigenvalues followed by the
+    occupations, and one record per MO holding its coefficients.
+
+    Returns
+    -------
+    dict with keys
+        'n_atom', 'n_spin', 'n_ao' : int
+        'coefficients' : (n_spin, n_ao, n_mo) float
+        'eigenvalues'  : (n_spin, n_mo) float, in Hartree as written
+        'occupations'  : (n_spin, n_mo) float
+        'homo'         : (n_spin,) int, as the file states it, 1-based
+        'n_electron'   : (n_spin,) int
+        'metadata'     : dict
+    """
+    path = Path(path)
+    with open(path, "rb") as handle:
+        header = _record(handle, np.int32, path)
+        if len(header) < 3:
+            raise ValueError(
+                f"{path}: this does not begin like a CP2K wavefunction "
+                f"restart (its first record holds {len(header)} integers)"
+            )
+        n_atom, n_spin, n_ao = (int(header[0]), int(header[1]), int(header[2]))
+        for _ in range(3):                 # n_set, n_shell, n_so per atom
+            _record(handle, np.int32, path)
+
+        coefficients, eigenvalues, occupations, homo, electrons = [], [], [], [], []
+        for spin in range(n_spin):
+            counts = _record(handle, np.int32, path)
+            n_mo = int(counts[0])
+            homo.append(int(counts[1]))
+            electrons.append(int(counts[3]) if len(counts) > 3 else 0)
+
+            both = _record(handle, np.float64, path)
+            if len(both) < 2 * n_mo:
+                raise ValueError(
+                    f"{path}: spin {spin + 1} says it has {n_mo} orbitals but "
+                    f"gives {len(both)} numbers for their energies and "
+                    f"occupations"
+                )
+            eigenvalues.append(both[:n_mo])
+            occupations.append(both[n_mo:2 * n_mo])
+            coefficients.append(np.column_stack(
+                [_record(handle, np.float64, path) for _ in range(n_mo)]
+            ))
+
+    return {
+        "n_atom": n_atom,
+        "n_spin": n_spin,
+        "n_ao": n_ao,
+        "coefficients": np.array(coefficients),
+        "eigenvalues": np.array(eigenvalues),
+        "occupations": np.array(occupations),
+        "homo": np.array(homo),
+        "n_electron": np.array(electrons),
+        "metadata": {"source": str(path), "code": "CP2K", "file_type": "wfn",
+                     "n_atoms": n_atom, "n_ao": n_ao, "n_spin": n_spin,
+                     "units": {"energy": "Hartree"}},
+    }
+
+
+def _record(handle, dtype, path: Path) -> np.ndarray:
+    """
+    One unformatted Fortran record: a length, the data, the length again.
+
+    Written by hand rather than with scipy's FortranFile, so that reading a
+    wavefunction needs nothing beyond numpy, as the rest of the library does.
+    """
+    head = handle.read(4)
+    if len(head) < 4:
+        raise ValueError(f"{path}: the file ends where a record was expected")
+
+    length = int(np.frombuffer(head, dtype=np.int32, count=1)[0])
+    data = np.frombuffer(handle.read(length), dtype=dtype)
+    tail = handle.read(4)
+
+    if len(data) * data.itemsize != length or len(tail) < 4:
+        raise ValueError(f"{path}: a record of {length} bytes is cut short")
+    if int(np.frombuffer(tail, dtype=np.int32, count=1)[0]) != length:
+        raise ValueError(
+            f"{path}: a record says it is {length} bytes long at one end and "
+            f"something else at the other; this is not a little-endian "
+            f"unformatted Fortran file"
+        )
+    return data
+
+
+def _is_ao(name: str) -> bool:
+    """Whether a field is the name of a basis function: '2s', '3py', '4d-2'."""
+    return bool(name) and name[0].isdigit() and any(c.isalpha() for c in name)
+
+
 # --- core data structures -------------------------------------------------
 
 # .ener column -> (Thermodynamics field or None, dimension or None)
@@ -256,6 +496,77 @@ def structure(
     if not run.frames:
         raise ValueError(f"{pos} holds no frame {index}")
     return run[0 if index >= 0 else index]
+
+
+def atomic_orbitals(
+    wfn, ao, topology=None, *, convert_units: bool = True,
+    matrix: str | None = None,
+) -> AtomicOrbitals:
+    """
+    Build an AtomicOrbitals out of a CP2K calculation.
+
+    Files
+    -----
+    wfn
+        The '*-RESTART.wfn' the run wrote: the MO coefficients, their energies
+        and their occupations.
+    ao
+        An '*-ao_matrices-*.Log' from DFT%PRINT%AO_MATRICES. The restart says
+        nothing about what its rows are; this is what names them, so that a
+        coefficient can be put on an atom.
+    topology
+        Optional structure file the calculation was run on ('.pdb', '.xyz',
+        ...), which is where the atoms are. Without it the orbitals are still
+        read; there is simply nothing to draw them on.
+
+    Options
+    -------
+    matrix
+        Which printed matrix to take the AO labels from ('OVERLAP MATRIX',
+        'DENSITY MATRIX', ...); the first there is by default.
+
+    Returns
+    -------
+    AtomicOrbitals, with the energies in eV.
+    """
+    orbitals = read_wfn(wfn)
+    labels = read_ao_labels(ao, matrix)
+
+    if len(labels["ao"]) != orbitals["n_ao"]:
+        raise ValueError(
+            f"{ao} names {len(labels['ao'])} atomic orbitals but {wfn} holds "
+            f"{orbitals['n_ao']}; the two files are from different runs"
+        )
+
+    structure = read_structure(topology) if topology is not None else None
+    if structure is not None and structure.n_atoms != orbitals["n_atom"]:
+        raise ValueError(
+            f"{wfn} is a calculation on {orbitals['n_atom']} atoms but "
+            f"{topology} holds {structure.n_atoms}"
+        )
+
+    energies = orbitals["eigenvalues"]
+    units = {"energy": "Hartree"}
+    if convert_units:
+        energies = convert(energies, "Hartree", "energy")
+        units = {"energy": canonical_unit("energy")}
+
+    metadata = dict(orbitals["metadata"], units=units, ao=str(ao),
+                    ao_matrix=labels["matrix"])
+    if topology is not None:
+        metadata["topology"] = str(topology)
+
+    return AtomicOrbitals(
+        coefficients=orbitals["coefficients"],
+        eigenvalues=energies,
+        occupations=orbitals["occupations"],
+        ao_atom=labels["atom"],
+        ao_label=labels["ao"],
+        ao_species=labels["species"],
+        structure=structure,
+        info={"n_electron": orbitals["n_electron"].tolist()},
+        metadata=metadata,
+    )
 
 
 def _attach_cells(run: Trajectory, cells: dict, path) -> None:

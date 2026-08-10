@@ -14,6 +14,7 @@ from PyQt5.QtCore import QDir, Qt
 from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFileSystemModel,
     QFormLayout,
     QGroupBox,
@@ -31,6 +32,8 @@ from PyQt5.QtWidgets import (
 )
 
 from ..parsers import available, file_roles
+from ..writers import save
+from ..writers.saved import SUFFIX
 from .session import Session
 from .widgets import PathRow
 
@@ -171,12 +174,22 @@ class ProjectTab(QWidget):
         self.details.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.details.setPlaceholderText("what a loaded run holds")
 
+        save = QPushButton("Save…")
+        save.setToolTip(
+            "write this run as it stands, so that it can be loaded again "
+            "without parsing the files it came from (software 'd2d')"
+        )
+        save.clicked.connect(self._save)
         remove = QPushButton("Remove")
         remove.clicked.connect(self._remove)
 
+        buttons = QHBoxLayout()
+        buttons.addWidget(save)
+        buttons.addWidget(remove)
+
         side = QVBoxLayout()
         side.addWidget(self.loaded, 1)
-        side.addWidget(remove)
+        side.addLayout(buttons)
 
         layout = QHBoxLayout(box)
         layout.addLayout(side, 1)
@@ -349,6 +362,41 @@ class ProjectTab(QWidget):
     def _show_details(self, name: str) -> None:
         dataset = self.session.datasets.get(name)
         self.details.setPlainText(dataset.describe() if dataset else "")
+
+    def _save(self) -> None:
+        """
+        Write the chosen run out, so it can be loaded without parsing again.
+
+        It goes to the project's '.d2d' folder by default, which is where a
+        project keeps what it has already read; loading it back is the 'd2d'
+        software and the file itself.
+        """
+        item = self.loaded.currentItem()
+        dataset = self.session.datasets.get(item.text()) if item else None
+        if dataset is None:
+            QMessageBox.information(
+                self, "Nothing to save", "Load a run first."
+            )
+            return
+
+        start = self.session.project_dir / ".d2d" / f"{dataset.name}{SUFFIX}"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save this run", str(start), f"d2d data (*{SUFFIX})"
+        )
+        if not path:
+            return
+
+        try:
+            written = save(dataset.data, path)
+        except (OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self, "Could not save this run",
+                error.args[0] if error.args else str(error),
+            )
+            return
+
+        size = written.stat().st_size / 1e6
+        self.session.message.emit(f"saved → {written} ({size:.1f} MB)")
 
     def _remove(self) -> None:
         item = self.loaded.currentItem()

@@ -47,6 +47,18 @@ from ..core.structure import Structure, cell_from_parameters
 from ..core.trajectory import Trajectory
 
 
+# What these formats are called, for whatever wants to find one on its own
+# (see workflows.detect). Keyed by format first, since this module holds
+# several of them; see cp2k.FILES for how the patterns are read.
+FILES = {
+    "xyz": {"structure": {"xyz": "*.xyz"}, "trajectory": {"xyz": "*.xyz"}},
+    "pdb": {"structure": {"pdb": "*.pdb"}, "trajectory": {"pdb": "*.pdb"}},
+    "mol2": {"structure": {"mol2": "*.mol2"}, "trajectory": {"mol2": "*.mol2"}},
+    "dcd": {"structure": {"dcd": "*.dcd", "topology": ("*.pdb", "*.data")},
+            "trajectory": {"dcd": "*.dcd", "topology": ("*.pdb", "*.data")}},
+}
+
+
 # --- .xyz -----------------------------------------------------------------
 
 # 'key=value' of an extended xyz comment, and 'key = value,' of a CP2K one
@@ -471,9 +483,10 @@ def read_mol2(path, start: int = 0, stop: int | None = None, step: int = 1) -> T
     substructure), the BOND records with their order, and a CRYSIN cell when
     there is one. The molecule name and its charge model are kept in `info`.
 
-    The element comes from the atom type, which is where a mol2 states it
-    ('C.ar' -> C), and is guessed from the atom name only when the type does
-    not name one.
+    The element comes from the atom type where that is a SYBYL one, which is
+    where a mol2 states it ('C.ar' -> C); a force field's own type says
+    nothing about the element, however much it looks like one ('na' is an
+    aromatic nitrogen in GAFF, not sodium), and the atom name is read instead.
 
     Parameters
     ----------
@@ -531,8 +544,7 @@ def _mol2_frame(sections: dict, path: Path, index: int) -> Structure:
         residue_names.append(fields[7] if len(fields) > 7 else "")
         charges.append(float(fields[8]) if len(fields) > 8 else np.nan)
 
-    species = [symbol(kind.split(".")[0]) or guess_symbol(name) or name
-               for kind, name in zip(types, names)]
+    species = [_mol2_species(kind, name) for kind, name in zip(types, names)]
 
     arrays = {"atom_type": np.array(types)}
     if not np.all(np.isnan(charges)):
@@ -558,6 +570,27 @@ def _mol2_frame(sections: dict, path: Path, index: int) -> Structure:
         info=_mol2_molecule(sections.get("MOLECULE", [])),
         metadata={"source": str(path), "file_type": "mol2", "frame": index},
     )
+
+
+def _mol2_species(kind: str, name: str) -> str:
+    """
+    The element of a mol2 atom: its type when that names one, its name if not.
+
+    SYBYL puts the element in the type, written as a symbol is written:
+    'C.ar', 'N.4', 'Fe'. A force field puts its own type there instead, and
+    those read as elements they are not - antechamber writes GAFF, where 'na'
+    is an aromatic nitrogen and not sodium, 'cd' an aromatic carbon and not
+    cadmium, 'os' an ester oxygen and not osmium. The capitalisation is what
+    tells them apart, so a type that is not spelt as a symbol is left alone
+    and the atom name ('N1', 'C10') is what the element comes from.
+    """
+    base = kind.split(".")[0]
+    if "." in kind or base == symbol(base) or len(base) == 1:
+        # 'C.ar', 'Fe', 'c': the type is spelt as a symbol, so it is one
+        return symbol(base) or guess_symbol(name) or name
+    # 'na', 'cd', 'c3', 'ha': a force field's own type, which says nothing
+    # about the element beyond what the name already says better
+    return guess_symbol(name) or symbol(base) or name
 
 
 def _mol2_molecule(lines: list[str]) -> dict:

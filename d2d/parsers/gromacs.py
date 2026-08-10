@@ -36,6 +36,13 @@ _LEGEND_STRING_RE = re.compile(r'^@\s*legend\s+string\s+(\d+)\s+"(.*)"\s*$')
 _UNIT_RE = re.compile(r"\(([^()]*)\)\s*$")
 
 
+# What a GROMACS run leaves in its folder, for whatever wants to find one on
+# its own (see workflows.detect); see cp2k.FILES for how it is read.
+FILES = {
+    "thermodynamics": {"xvg": ("energy*.xvg", "*.xvg")},
+}
+
+
 def read_xvg(path: str | Path) -> dict:
     """
     Parse a GROMACS '.xvg' file.

@@ -1,10 +1,14 @@
 """
 Plot tab: up to four panels, each one a run, a kind of plot and its options.
 
-A panel draws with the library's own plotter, into the Figure of its canvas,
-and saves that same Figure to a file in whatever format is asked for. Panels
-are built once and hidden rather than destroyed, so a plot taken off the grid
-and put back is the plot that was there.
+A panel draws with the library's own plotter and saves what was drawn in
+whatever format is asked for. What it draws on depends on the kind of plot: a
+matplotlib Figure for a curve, a page for the 3D view of a structure, which
+3Dmol.js draws (see plots.PlotKind and web.PageView). Both live in the panel
+at once and the one the kind asks for is shown, so switching kind and back
+finds the plot that was there.
+
+Panels are built once and hidden rather than destroyed, for the same reason.
 """
 from __future__ import annotations
 
@@ -41,6 +45,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from . import web
 from .plots import PLOT_KINDS
 from .session import Session
 
@@ -50,6 +55,11 @@ FORMATS = {
     "PDF (*.pdf)": ".pdf",
     "SVG (*.svg)": ".svg",
     "EPS (*.eps)": ".eps",
+}
+# a page is saved as itself, and as a picture of what is on screen
+PAGE_FORMATS = {
+    "Web page (*.html)": ".html",
+    "PNG (*.png)": ".png",
 }
 
 
@@ -84,12 +94,27 @@ class PlotPanel(QGroupBox):
         self.toolbar = NavigationToolbar(self.canvas, self)
         self.toolbar.setIconSize(QSize(18, 18))
 
+        # the two things a plot can be drawn on; the kind picks one
+        self.page = web.PageView(f"plot{index + 1}")
+        self.page.setMinimumHeight(120)
+        self.page.message.connect(session.message)
+        self.view = QStackedWidget()
+        self.view.addWidget(self.canvas)
+        self.view.addWidget(self.page)
+
         draw = QPushButton("Plot")
         draw.clicked.connect(self.plot)
         save = QPushButton("Save…")
         save.clicked.connect(self.save)
         clear = QPushButton("Clear")
         clear.clicked.connect(self.clear)
+
+        self.browser = QPushButton("Open in browser")
+        self.browser.setToolTip(
+            "show this page in a browser, where it can be turned and zoomed "
+            "in a window of its own"
+        )
+        self.browser.clicked.connect(self.open_in_browser)
 
         self.dpi = QSpinBox()
         self.dpi.setRange(50, 1200)
@@ -111,12 +136,15 @@ class PlotPanel(QGroupBox):
         top.addWidget(self.kind, 3)
         top.addWidget(self.fold)
 
+        self.dpi_label = QLabel("dpi")
+
         buttons = QHBoxLayout()
         buttons.addWidget(draw)
         buttons.addWidget(clear)
         buttons.addWidget(self.toolbar)
+        buttons.addWidget(self.browser)
         buttons.addStretch(1)
-        buttons.addWidget(QLabel("dpi"))
+        buttons.addWidget(self.dpi_label)
         buttons.addWidget(self.dpi)
         buttons.addWidget(save)
 
@@ -126,10 +154,12 @@ class PlotPanel(QGroupBox):
         layout.addLayout(top)
         layout.addWidget(self.options)
         layout.addLayout(buttons)
-        layout.addWidget(self.canvas, 1)
+        layout.addWidget(self.view, 1)
 
         session.datasets_changed.connect(self.refresh_datasets)
-        self.refresh_datasets()
+        # shows the controls and the canvas of the kind on the menu, and the
+        # runs it can be drawn from
+        self._on_kind_changed(self.kind.currentIndex())
 
     # ---------------------------------------------------------------- state
 
@@ -160,8 +190,22 @@ class PlotPanel(QGroupBox):
         self.options.currentWidget().refresh(self.current_dataset())
 
     def _on_kind_changed(self, _index: int) -> None:
-        self.options.setCurrentWidget(self._options[self.current_kind.key])
+        """Show the controls of this kind of plot, and what it draws on."""
+        kind = self.current_kind
+        self.options.setCurrentWidget(self._options[kind.key])
+
+        page = kind.canvas == "page"
+        self.view.setCurrentWidget(self.page if page else self.canvas)
+        self.toolbar.setVisible(not page)   # panning a figure, not a page
+        self.browser.setVisible(page)
+        for widget in (self.dpi, self.dpi_label):
+            widget.setVisible(not page)
+
         self.refresh_datasets()
+        # the controls of this kind have not seen the run yet: refresh_datasets
+        # only says so when the list of runs changed, and switching kind does
+        # not change it
+        self.options.currentWidget().refresh(self.current_dataset())
 
     # --------------------------------------------------------------- doing
 
@@ -173,40 +217,59 @@ class PlotPanel(QGroupBox):
                 "Load a run in the Project tab first.",
             )
             return
+        kind = self.current_kind
+        shown_here = True
         try:
             values = self.options.currentWidget().values()
-            self.current_kind.draw(self.figure, dataset, values)
-        except (KeyError, LookupError, TypeError, ValueError) as error:
+            if kind.canvas == "page":
+                shown_here = self.page.show_html(kind.draw(dataset, values))
+            else:
+                kind.draw(self.figure, dataset, values)
+                self.canvas.draw_idle()
+        except (KeyError, LookupError, OSError, TypeError, ValueError) as error:
             QMessageBox.critical(
                 self, "Could not plot this",
                 error.args[0] if error.args else str(error),
             )
             return
-        self.canvas.draw_idle()
+
+        if not shown_here:
+            # the panel says why; the plot itself is there, so show it where
+            # it can be seen rather than leave a note and nothing else
+            self.page.open_in_browser()
+            self.session.message.emit(
+                f"{self.title()}: {dataset.name} — opened in your browser"
+            )
+            return
         self.session.message.emit(f"{self.title()}: {dataset.name}")
 
     def clear(self) -> None:
         self.figure.clear()
         self.canvas.draw_idle()
+        self.page.clear()
+
+    def open_in_browser(self) -> None:
+        if not self.page.open_in_browser():
+            QMessageBox.information(
+                self, "Nothing to show", "Draw the plot first."
+            )
 
     def save(self) -> None:
+        if self.current_kind.canvas == "page":
+            self._save_page()
+        else:
+            self._save_figure()
+
+    def _save_figure(self) -> None:
         if not self.figure.get_axes():
             QMessageBox.information(
                 self, "Nothing to save", "Draw the plot first."
             )
             return
 
-        dataset = self.current_dataset()
-        start = self.session.project_dir / f"{dataset.name if dataset else 'plot'}.png"
-        path, chosen = QFileDialog.getSaveFileName(
-            self, "Save the plot", str(start), ";;".join(FORMATS)
-        )
-        if not path:
+        path, chosen = self._where("plot.png", FORMATS)
+        if path is None:
             return
-
-        path = Path(path)
-        if not path.suffix:
-            path = path.with_suffix(FORMATS.get(chosen, ".png"))
 
         try:
             self.figure.savefig(path, dpi=self.dpi.value(), bbox_inches="tight")
@@ -214,6 +277,58 @@ class PlotPanel(QGroupBox):
             QMessageBox.critical(self, "Could not save this", str(error))
             return
         self.session.message.emit(f"saved → {path}")
+
+    def _save_page(self) -> None:
+        """
+        Write the page out, or a picture of what it shows.
+
+        The page itself is the thing to keep: it can still be turned, zoomed
+        and hovered wherever it is opened. A '.png' is the view as it stands,
+        which the page has to be asked for, and which it answers in its own
+        time - `PageView` says so when it lands.
+        """
+        if self.page.html is None:
+            QMessageBox.information(
+                self, "Nothing to save", "Draw the plot first."
+            )
+            return
+
+        path, chosen = self._where("view.html", PAGE_FORMATS)
+        if path is None:
+            return
+
+        if path.suffix.lower() == ".png":
+            if not self.page.save_png(path):
+                QMessageBox.information(
+                    self, "Nothing to draw a picture of",
+                    "This page is not shown in the window; open it in a "
+                    "browser and use its own 'png' button, or save it as a "
+                    "page.",
+                )
+            return                          # the page says when it is written
+
+        try:
+            path.write_text(self.page.html, encoding="utf-8")
+        except OSError as error:
+            QMessageBox.critical(self, "Could not save this", str(error))
+            return
+        self.session.message.emit(f"saved → {path}")
+
+    def _where(self, default: str, formats: dict):
+        """Ask where to save, with the suffix filled in when none is typed."""
+        dataset = self.current_dataset()
+        name = f"{dataset.name}{Path(default).suffix}" if dataset else default
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Save the plot", str(self.session.project_dir / name),
+            ";;".join(formats),
+        )
+        if not path:
+            return None, None
+
+        path = Path(path)
+        if not path.suffix:
+            path = path.with_suffix(formats.get(chosen, next(iter(formats.values()))))
+        return path, chosen
 
 
 class PlotTab(QWidget):

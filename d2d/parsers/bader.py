@@ -37,6 +37,13 @@ _ACF_FOOTER = {
 }
 
 
+# What a Bader analysis leaves in its folder, for whatever wants to find one
+# on its own (see workflows.detect); see cp2k.FILES for how it is read.
+FILES = {
+    "structure": {"acf": "ACF.dat", "topology": ("*.pdb", "*.xyz")},
+}
+
+
 def read_acf(path: str | Path) -> dict:
     """
     Parse an 'ACF.dat' file (one Bader volume per atom).

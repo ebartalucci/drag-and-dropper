@@ -15,6 +15,9 @@ exactly which file plays which role::
                                         "topology": "system.pdb"})
     parse("bader",   "structure",      {"acf": "ACF.dat",
                                         "topology": "system.pdb"})
+    parse("cp2k",    "atomic_orbitals",{"wfn": "run-RESTART.wfn",
+                                        "ao": "run-ao_matrices-1_0_1.Log",
+                                        "topology": "system.pdb"})
 
 The first argument is where a file comes from. Usually that is a code, but a
 '.xyz', '.pdb', '.mol2' or '.dcd' belongs to no code in particular, so the
@@ -23,6 +26,11 @@ format itself stands there::
     parse("xyz",  "trajectory", {"xyz": "run-pos-1.xyz"})
     parse("pdb",  "structure",  {"pdb": "system.pdb"})
     parse("mol2", "structure",  {"mol2": "ligand.mol2"})
+
+and 'd2d' is what this library itself wrote: a structure parsed once, saved
+with `d2d.writers.save`, and read back as it stands instead of parsed again::
+
+    parse("d2d",  "trajectory", {"file": "run.d2d.npz"})
 
 Nothing here looks at a folder, sniffs a file or guesses a code: finding the
 files and deciding which role each one plays happens before `parse` is called.
@@ -39,7 +47,15 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from . import bader, cp2k, gromacs, lammps, structures
+from . import bader, cp2k, gromacs, lammps, saved, structures
+
+# which module a code's parsers live in, for whatever else it says about
+# itself; `FILES` (what its files are called) is read from here.
+_MODULES = {
+    "cp2k": cp2k, "lammps": lammps, "gromacs": gromacs, "bader": bader,
+    "xyz": structures, "pdb": structures, "mol2": structures,
+    "dcd": structures, "d2d": saved,
+}
 
 # (software or file format, data structure) -> the function that builds it.
 # Adding a code means writing that function and adding one line here.
@@ -50,6 +66,7 @@ PARSERS = {
 
     ("cp2k", "structure"): cp2k.structure,
     ("cp2k", "trajectory"): cp2k.trajectory,
+    ("cp2k", "atomic_orbitals"): cp2k.atomic_orbitals,
     ("lammps", "trajectory"): lammps.trajectory,
     ("bader", "structure"): bader.structure,
 
@@ -62,6 +79,13 @@ PARSERS = {
     ("mol2", "trajectory"): structures.mol2_trajectory,
     ("dcd", "structure"): structures.dcd_structure,
     ("dcd", "trajectory"): structures.dcd_trajectory,
+
+    # what d2d itself wrote: a data structure parsed once and saved, read
+    # back as it was rather than parsed again (see d2d.writers)
+    ("d2d", "structure"): saved.structure,
+    ("d2d", "trajectory"): saved.trajectory,
+    ("d2d", "thermodynamics"): saved.thermodynamics,
+    ("d2d", "atomic_orbitals"): saved.atomic_orbitals,
 }
 
 
@@ -111,6 +135,35 @@ def available(software: str | None = None) -> dict[str, list[str]]:
         code: sorted(produces for c, produces in PARSERS if c == code)
         for code in codes
     }
+
+
+def file_patterns(software: str, data_structure: str) -> dict[str, tuple]:
+    """
+    What the files of a (code, structure) are usually called: {role: patterns}.
+
+    Each parser module says this for itself, in a `FILES` table next to its
+    readers, because that is where the knowledge belongs: adding a code is one
+    file to write, patterns included. Nothing in the parsing layer uses them -
+    `parse` is still told exactly which file is which - they are here for
+    whatever wants to find a run on its own::
+
+        file_patterns("cp2k", "thermodynamics")   # {'ener': ('*.ener',)}
+
+    An empty mapping means that code has said nothing about its files, which
+    only means it cannot be detected, not that it cannot be parsed.
+    """
+    key = _key(software, data_structure)
+    code, structure = key
+
+    module = _MODULES.get(code)
+    tables = getattr(module, "FILES", {}) if module is not None else {}
+    # a module holding several formats keys by format first (see structures.py)
+    if code in tables:
+        tables = tables[code]
+
+    patterns = tables.get(structure, {})
+    return {role: (shapes,) if isinstance(shapes, str) else tuple(shapes)
+            for role, shapes in patterns.items()}
 
 
 def file_roles(software: str, data_structure: str) -> dict[str, bool]:

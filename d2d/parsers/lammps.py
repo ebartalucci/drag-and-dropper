@@ -107,6 +107,17 @@ _HEADER_ALIASES = {
 _INTERLEAVED_PREFIXES = ("WARNING", "SHAKE", "Ewald", "PPPM", "Bond ", "Angle ")
 
 
+# What a LAMMPS run leaves in its folder, for whatever wants to find one on
+# its own (see workflows.detect); see cp2k.FILES for how it is read.
+FILES = {
+    # 'log.*' and not '*.log': every code in existence writes something.log,
+    # and only LAMMPS writes log.lammps
+    "thermodynamics": {"log": ("log.lammps", "log.*"),
+                       "thermo": ("thermo.out", "*thermo*.out", "*.thermo")},
+    "trajectory": {"dcd": "*.dcd", "topology": ("*.pdb", "*.data")},
+}
+
+
 def read_thermo(
     log_path: str | Path,
     thermo_path: str | Path | None = None,
