@@ -6,7 +6,7 @@ explicit: where the files come from, which core data structure to fill, and
 exactly which file plays which role::
 
     parse("cp2k",    "thermodynamics", {"ener": "run-1.ener"})
-    parse("gromacs", "thermodynamics", {"xvg": "energy.xvg"})
+    parse("gromacs", "thermodynamics", {"edr": "ener.edr"})
     parse("lammps",  "thermodynamics", {"log": "log.lammps",
                                         "thermo": "thermo.out"})
     parse("cp2k",    "trajectory",     {"pos": "run-pos-1.xyz",

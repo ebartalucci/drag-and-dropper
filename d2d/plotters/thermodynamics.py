@@ -6,7 +6,7 @@ the parsing layer hands over a Thermodynamics in canonical units, so the same
 call works for a CP2K, LAMMPS or GROMACS run::
 
     plot_thermo("potential", {"ener": "run-1.ener"}, "cp2k")
-    plot_thermo(["potential", "temperature"], {"xvg": "energy.xvg"}, "gromacs")
+    plot_thermo(["potential", "temperature"], {"edr": "ener.edr"}, "gromacs")
     plot_thermo("pressure", thermo, x="step", output_file="p.png")
 
 The last form takes an already parsed Thermodynamics, which is what to use

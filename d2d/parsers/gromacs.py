@@ -4,6 +4,7 @@ Parsers for GROMACS output files.
 Readers, each taking the exact path of one file:
     read_xvg -- *.xvg files written by the gmx analysis tools (gmx energy,
                 gmx rms, gmx density, ...)
+    read_edr -- *.edr, the binary energy file mdrun writes directly
 
 An .xvg file is a plain column-formatted text file wrapped in Grace/xmgrace
 metadata: '#' lines hold the provenance written by gmx, '@' lines hold the
@@ -11,8 +12,13 @@ plotting commands, and the column labels live in the '@ s<n> legend "..."'
 commands.  A '&' line separates one dataset from the next in the tools that
 write more than one.
 
+An .edr file is the binary (XDR) original the '.xvg' of 'gmx energy' is made
+from.  Reading it needs no GROMACS installation and no term picking, and it
+carries a unit per term rather than one axis label for the whole table, so it
+is the better input of the two when a run left both.
+
 Core data structures, called through `parsers.parse`:
-    thermodynamics -- from an '.xvg' file written by 'gmx energy'
+    thermodynamics -- from an '.edr' file, or the '.xvg' of 'gmx energy'
 """
 from __future__ import annotations
 
@@ -39,7 +45,8 @@ _UNIT_RE = re.compile(r"\(([^()]*)\)\s*$")
 # What a GROMACS run leaves in its folder, for whatever wants to find one on
 # its own (see workflows.detect); see cp2k.FILES for how it is read.
 FILES = {
-    "thermodynamics": {"xvg": ("energy*.xvg", "*.xvg")},
+    "thermodynamics": {"edr": ("ener*.edr", "*.edr"),
+                       "xvg": ("energy*.xvg", "*.xvg")},
 }
 
 
@@ -232,6 +239,94 @@ def _command_line(comments: list[str]) -> str:
     return ""
 
 
+# --- the binary .edr ------------------------------------------------------
+
+def read_edr(path: str | Path) -> dict:
+    """
+    Parse a GROMACS '.edr' energy file.
+
+    Parameters
+    ----------
+    path
+        Path to the '.edr' file.
+
+    Returns
+    -------
+    dict shaped like `read_xvg` returns, so both readers feed the same code:
+        'x'        : (N,)    float the time column
+        'y'        : (N, M)  float every energy term
+        'data'     : (N,1+M) float the full table, time included
+        'columns'  : list[str]     'Time' followed by the term names
+        'legends'  : list[str]     the term names (columns[1:])
+        'series'   : dict[str, np.ndarray]
+                                   each term keyed by its name
+        'title'    : str           as 'gmx energy' would have titled it
+        'subtitle' : str           empty, an '.edr' records none
+        'xlabel'   : str           'Time (ps)'
+        'ylabel'   : str           empty: every term has its own unit
+        'units'    : dict  {'x': 'ps', 'y': '', 'terms': {term: unit}}
+        'metadata' : dict
+
+    Notes
+    -----
+    Needs `pyedr`, which reads the format in pure Python; there is no call out
+    to a local GROMACS, so an '.edr' copied off a cluster reads anywhere.
+    """
+    path = Path(path)
+    pyedr = _pyedr()
+
+    terms = pyedr.edr_to_dict(str(path))
+    term_units = pyedr.get_unit_dictionary(str(path))
+
+    if not terms:
+        raise ValueError(f"{path}: holds no energy terms")
+
+    # pyedr keys in the order gmx wrote them, time first.
+    columns = list(terms)
+    x_name, legends = columns[0], columns[1:]
+    x = np.asarray(terms[x_name])
+    y = (np.column_stack([terms[name] for name in legends])
+         if legends else np.empty((len(x), 0)))
+
+    x_unit = term_units.get(x_name, "ps")
+    return {
+        "x": x,
+        "y": y,
+        "data": np.column_stack([x, y]),
+        "columns": columns,
+        "legends": legends,
+        "series": {name: np.asarray(terms[name]) for name in legends},
+        # what 'gmx energy' writes into the '.xvg' it makes from this file,
+        # so a run read either way plots the same.
+        "title": "Gromacs Energies",
+        "subtitle": "",
+        "xlabel": f"{x_name} ({x_unit})" if x_unit else x_name,
+        "ylabel": "",
+        "units": {"x": x_unit, "y": "", "terms": dict(term_units)},
+        "metadata": {
+            "source": str(path),
+            "code": "GROMACS",
+            "file_type": "edr",
+            "n_points": len(x),
+            "n_terms": len(legends),
+            "term_units": dict(term_units),
+        },
+    }
+
+
+def _pyedr():
+    """The .edr reader, or what to install when it is not there."""
+    try:
+        import pyedr
+    except ImportError as exc:
+        raise ImportError(
+            "reading a GROMACS '.edr' needs pyedr: pip install pyedr. "
+            "Otherwise convert the file with 'gmx energy' and read the "
+            "'.xvg' it writes."
+        ) from exc
+    return pyedr
+
+
 # --- core data structures -------------------------------------------------
 
 # GROMACS units are fixed by the code, not by the input, so unlike LAMMPS
@@ -245,6 +340,11 @@ _GROMACS_UNITS = {
     "volume": "nm^3",
     "density": "kg/m^3",
 }
+
+# The inverse of that table. An '.edr' records the unit of every term, which
+# places a term whose name says nothing to `_legend_entry`.
+_UNIT_DIMENSIONS = {unit.lower(): dimension
+                    for dimension, unit in _GROMACS_UNITS.items()}
 
 # '@ s<n> legend' text, lowercased -> (Thermodynamics field or None, dimension)
 _LEGEND_MAP = {
@@ -286,24 +386,70 @@ def _legend_entry(legend: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def thermodynamics(xvg, *, convert_units: bool = True) -> Thermodynamics:
+def _split_unit(name: str) -> tuple[str, str]:
+    """
+    A column name and the unit it carries: 'Pressure (bar)' -> ('Pressure',
+    'bar'); 'LJ (SR)' -> ('LJ (SR)', ''), 'SR' being no unit.
+
+    Older GROMACS wrote the unit into the term name rather than beside it, so
+    the same quantity is named two ways depending on the vintage of the run.
+    """
+    match = _UNIT_RE.search(name)
+    if match and match.group(1).strip().lower() in _UNIT_DIMENSIONS:
+        return name[:match.start()].strip(), match.group(1).strip()
+    return name, ""
+
+
+def _column_entry(name: str, unit: str = "") -> tuple[str | None, str | None]:
+    """
+    What a column is, from its name and, when the file gives one, its unit.
+
+    The name is all an '.xvg' offers. An '.edr' also names the unit, which
+    settles the dimension of a term named too freely to place otherwise.
+    """
+    field, dimension = _legend_entry(name)
+    if dimension is None:
+        dimension = _UNIT_DIMENSIONS.get(unit.strip().lower())
+    return field, dimension
+
+
+def thermodynamics(edr=None, xvg=None, *, convert_units: bool = True) -> Thermodynamics:
     """
     Build a Thermodynamics out of a GROMACS run.
 
     Files
     -----
+    edr
+        The '.edr' energy file mdrun wrote. Preferred when a run left both:
+        it holds every term with its own unit, and reading it needs neither a
+        GROMACS installation nor a 'gmx energy' run.
     xvg
         The '.xvg' file written by 'gmx energy'.
     """
-    raw = read_xvg(xvg)
+    if edr is not None:
+        raw = read_edr(edr)
+    elif xvg is not None:
+        raw = read_xvg(xvg)
+    else:
+        raise LookupError(
+            "a GROMACS run needs one of an '.edr' or an '.xvg' file; call it "
+            "as parse('gromacs', 'thermodynamics', {'edr': 'ener.edr'})"
+        )
 
-    # The first column is time for 'gmx energy', but not for every gmx tool.
+    # The first column is time for 'gmx energy' and for every '.edr', but not
+    # for every gmx tool.
     x_is_time = raw["xlabel"].strip().lower().startswith("time")
     x_name = "time" if x_is_time else (raw["xlabel"] or "x")
 
-    series = {x_name: raw["x"], **raw["series"]}
-    table = {name: _legend_entry(name) for name in raw["series"]}
-    table[x_name] = ("time", "time") if x_is_time else (None, None)
+    term_units = raw["units"].get("terms", {})
+    series = {x_name: raw["x"]}
+    table = {x_name: ("time", "time") if x_is_time else (None, None)}
+
+    for name, values in raw["series"].items():
+        # A column carries its unit in its name or beside it, never both.
+        label, embedded = _split_unit(name)
+        series[label] = values
+        table[label] = _column_entry(label, term_units.get(name) or embedded)
 
     units = dict(_GROMACS_UNITS, time=raw["units"]["x"] or _GROMACS_UNITS["time"])
     return Thermodynamics.from_series(
