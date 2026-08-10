@@ -1,0 +1,641 @@
+# Drag-and-dropper
+## Library to perform post analysis of DFT calculations using common codes
+> Authors: Ettore Bartalucci, Evan Vasey, Alice Piantavigna \
+> Affiliation: EPFL Lausanne \
+
+
+## Structures and trajectories
+A `Structure` (`d2d/core/structure.py`) is one snapshot: species, cartesian
+positions in Angstrom, a cell when the file gives one, and whatever else it
+gave. Nothing is required, since no two formats say the same things. Per-atom
+quantities with no field of their own (residue names, occupancies, atom types,
+Bader volumes) live in `arrays`, per-frame ones (step, time, comment) in
+`info`, so nothing read is thrown away:
+
+    s.positions            # (N,3), Angstrom, cartesian; s.fractional converts
+    s.species, s.labels    # ['C','H',...] and the names the file used
+    s.cell, s.pbc          # (3,3) rows = A,B,C; s.cell_parameters() -> a,b,c,α,β,γ
+    s.arrays['charge']     # per atom; s.get(name) for anything, None if absent
+    s.bonds, s.bond_orders # (M,2) 0-based pairs, from a mol2 or a CONECT
+
+A `Trajectory` (`d2d/core/trajectory.py`) is a sequence of them, and behaves
+like one: `len(t)`, `t[0]`, `t[10:20]`, `for frame in t`. On top of the frame
+axis it has `t.positions` (n_frames,N,3), `t.cells`, `t.get('time')` and
+`t.set_cells(...)`, which is how a box read from a separate file (a CP2K
+`.cell`) is put on the frames of the position file.
+
+### Plain formats (no code owns them): `d2d/parsers/structures.py`
+| Format | Reader | Read from it |
+| --- | --- | --- |
+| .xyz  | `read_xyz`  | plain or extended (`Lattice=`, `Properties=`), and the ` i = , time = , E = ` comment CP2K writes |
+| .pdb  | `read_pdb`  | CRYST1 cell and space group, atom names, elements (guessed when the column is blank), residues, occupancy, B factor, CONECT bonds, one frame per MODEL or per END |
+| .mol2 | `read_mol2` | one frame per `@<TRIPOS>MOLECULE`: atom types, partial charges, substructures, bonds with their order, CRYSIN cell |
+| .dcd  | `read_dcd`  | positions and box of CHARMM/NAMD/LAMMPS; names nothing, so it takes an optional topology file |
+
+Every reader takes `start`, `stop`, `step` and skips the frames it was not
+asked for without parsing them, which is what makes a multi-GB `.dcd` or
+`.xyz` usable: `read_dcd("out.dcd", topology="system.pdb", step=10)`.
+
+### Through `parse`
+    parse("xyz",  "trajectory", {"xyz": "run-pos-1.xyz"})
+    parse("pdb",  "structure",  {"pdb": "system.pdb"})
+    parse("mol2", "structure",  {"mol2": "ligand.mol2"})
+    parse("dcd",  "trajectory", {"dcd": "out.dcd", "topology": "system.pdb"})
+    parse("cp2k", "trajectory", {"pos": "run-pos-1.xyz", "cell": "run-1.cell"})
+    parse("lammps", "trajectory", {"dcd": "out.dcd", "topology": "system.pdb"})
+
+CP2K is the case where two files meet: the energy CP2K writes above each frame
+is converted from Hartree to eV, and the `.cell` file gives every frame its
+box, matched on the MD step so a strided read still lines up. Its `pos` file is
+read in whatever format `MOTION%PRINT%TRAJECTORY%FORMAT` wrote it — `.xyz`,
+`.pdb` or `.dcd` — picked by the extension.
+
+
+## Charge 
+plot charges of a molecule in 3D. For example you have resp fitted or bader analysis and want to see how the charges are distributed.
+
+### Plotting them: `d2d/plotters/charges.py`
+The same call whatever the charges came from, since the parsing layer hands
+over a Structure and the charges are one of its per-atom arrays:
+
+    plot_charges(structure)                                  # already parsed
+    plot_charges({"mol2": "ligand.mol2"}, "mol2")            # files to read
+    plot_charges({"acf": "ACF.dat", "topology": "s.pdb"}, "bader")
+    plot_charges(structure, output_file="charges.html")
+
+    python scripts/plot_charges.py -s mol2 -f mol2=ligand.mol2
+    python scripts/plot_charges.py -s bader -f acf=ACF.dat -f topology=s.pdb \
+                                   --protons 'C=4 H=1 S=6'
+
+What comes out is a page: the atoms as spheres coloured by their charge, red
+where it is negative and blue where it is positive as an electrostatic map is
+drawn (`colormap="bwr"` turns it round), turned and zoomed with the mouse,
+hovered for the value of one atom, `values on the atoms` for all of them, and
+`png` for a picture of the view. It opens in a browser, or is written where
+`output_file` says.
+
+* `charge='auto'` (default) takes the first charge the structure has, so a net
+  charge before the electron count of a Bader analysis; `charge='ddec'` names
+  the array when a code calls it something else.
+* `size_by='charge'` draws the atoms larger where the charge is larger, so the
+  sign and the size are both there at a glance.
+
+**A Bader analysis counts electrons, not charge.** ACF.dat holds the electrons
+in the volume around each atom; the charge is what is left once the positive
+side of the atom is put back, and the file cannot know how much of it the
+calculation kept. `protons` is that side:
+
+    plot_charges(bader, protons="Z")                 # all-electron: every
+                                                     # proton, from the table
+    plot_charges(bader, protons={"C": 4, "H": 1, "S": 6})   # pseudopotentials
+    plot_charges(bader, protons=6)                   # the same for every atom
+
+    net_charges(structure, "Z")                      # the numbers, no plot
+
+Given it, the legend says `charge (e)` and the atoms are painted by the net
+charge; left out, the electron count is plotted as the count it is and the
+legend says so. On the command line it is `--protons 'C=4 H=1 S=6'` or
+`--protons Z`; in the window it is the `protons` field, which appears next to
+`colour by` whenever the chosen quantity is a count of electrons. The parser
+can do it at load time instead - `parse(..., valence={"C": 4})` fills
+`arrays['charge']` - which is the same subtraction one step earlier.
+* Anything else per atom — a Bader volume, a B factor, a coordination number —
+  is the general viewer with the name of that quantity, below.
+
+### The 3D view itself: `d2d/plotters/molecule3d.py`
+`plot_charges` is this viewer with the defaults a charge wants; it is general
+and takes any structure and any per-atom quantity:
+
+    view_molecule(structure)                     # coloured by element
+    view_molecule(structure, "bader_volume", colormap="viridis", unit="A^3")
+    view_molecule(trajectory, "charge", frame=10, style="spacefill")
+    molecule_html(structure, "charge")           # the page, for embedding it
+
+Everything that decides how the picture looks — the colour of each atom, its
+radius, the legend, the text of every label — is worked out in Python and
+handed to 3Dmol.js as plain data; the drawing is all it does. Options:
+`color_by` (a name the structure holds, or an array of one number per atom),
+`colormap` (`bwr`, `coolwarm`, `seismic`, `viridis`, `plasma`, `gray`, any
+matplotlib one when matplotlib is installed, `_r` for the reverse), `vmin`,
+`vmax`, `center` (0 by default when the values have both signs, so that the
+middle colour means exactly zero), `size_by`, `style` (`ball and stick`,
+`spacefill`, `stick`, `wireframe`), `bonds` (`auto` by distance, `file` as the
+file states them, `none`), `show_cell`, `unit`, `title`, `background`.
+
+Nothing has to be installed for it: the page takes 3Dmol.js from a CDN. For a
+page that needs no network — a cluster, a laptop on a train — put a copy next
+to the plotter and it is inlined instead:
+
+    curl -o d2d/plotters/assets/3Dmol-min.js \
+         https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.0.4/3Dmol-min.js
+
+or name one in `D2D_3DMOL`, or pass `javascript=<path>`; `javascript='cdn'`
+forces the CDN back.
+
+### Bader
+* Files: ACF.dat, .pdb
+* Values: charge (N), name (N), x (N), y (N), z (N)     where N is the number of atoms
+* `parse("bader", "structure", {"acf": "ACF.dat", "topology": "system.pdb"})`
+  gives a Structure with `arrays['bader_charge']` (electrons in the volume),
+  `arrays['bader_volume']` and `arrays['min_dist']`. The atoms are named by
+  the topology file, which ACF.dat does not name.
+* Net charges need the valences the pseudopotentials used, which the file does
+  not know: `parse(..., valence={"C": 4, "H": 1, "S": 6})` fills
+  `arrays['charge']` with valence - electrons.
+* Length unit: bader writes the unit of the density file it read, Angstrom for
+  a VASP CHGCAR and Bohr for a cube, and says which nowhere. It is found by
+  putting the positions next to the topology; `positions_unit='Bohr'` or
+  `'Angstrom'` settles it by hand.
+* `read_bcf` and `read_avf` read BCF.dat (one line per Bader maximum) and
+  AVF.dat (the volumes each atom is made of).
+### mol2
+* Files: .mol2
+* Values: charge (N), name (N), x (N), y (N), z (N)     where N is the number of atoms
+* `read_mol2` puts them in `arrays['charge']`, with `info['charge_type']`
+  saying which charge model wrote them.
+
+## Orbitals, projection on AO
+Plot in 3D the contribution of different AO to the Kohn-Sham orbitals from your DFT calc.
+
+### The data structure: `d2d/core/atomic_orbitals.py`
+`AtomicOrbitals` holds a calculation's molecular orbitals as the basis writes
+them, and nothing is required of it, as everywhere else in the core:
+
+* `coefficients` (n_spin, n_ao, n_mo), `eigenvalues` and `occupations`
+  (n_spin, n_mo) — the energies in eV.
+* `ao_atom`, `ao_label`, `ao_species`: which atom and which basis function each
+  row of the coefficients is (`0`, `'3py'`, `'N'`). A restart file says none of
+  this, which is why the AO matrix print is needed.
+* `structure`: the geometry the orbitals belong to, a plain `Structure`.
+
+The closed-shell case still has a spin axis, of length one, so nothing
+downstream has to ask. What comes out of it:
+
+    orbitals.homo(), orbitals.lumo()      from the occupations, so a smeared
+                                          run does not shift them
+    orbitals.index("homo-1")              orbitals by where they are
+    orbitals.label(37)                    'MO 37 (HOMO)'
+    orbitals.weights(37)                  (n_atoms,) how much sits on each atom
+    orbitals.ao_weights(37)               the same per basis function
+    orbitals.shell_weights(37)            {'s': (n_atoms,), 'p': ..., 'd': ...}
+
+The weight is **SCPA**: the coefficient squared, normalised over the orbital.
+It needs no overlap matrix, so a wavefunction restart is enough, and it runs
+0..1 and sums to 1 over the atoms, which makes two orbitals — or two
+calculations — comparable.
+
+### CP2K
+* Files: `-RESTART.wfn` (the coefficients), `-ao_matrices-*.Log` (what the rows
+  are), `.pdb`/`.xyz` (where the atoms are; optional, but a 3D view needs it).
+* `parse("cp2k", "atomic_orbitals", {"wfn": ..., "ao": ..., "topology": ...})`
+* `read_wfn` reads the restart as unformatted Fortran records — written out
+  here, so nothing beyond numpy is needed — and `read_ao_labels` reads the row
+  headings of any printed AO matrix (`matrix="OVERLAP MATRIX"` picks one; the
+  first there is by default). Only the first block of columns is read, so a
+  20 MB per-iteration dump costs a fraction of a second.
+* The restart is in Hartree and comes out in eV; `convert_units=False` keeps it.
+* A wfn and an AO print from different runs are refused rather than silently
+  mismatched, on the AO count.
+
+### Plotting them: `d2d/plotters/orbitals.py`
+
+    plot_orbital(orbitals)                     # the HOMO, in 3D
+    plot_orbital(orbitals, mo="lumo+1", spin=1)
+    plot_orbital({"wfn": ..., "ao": ..., "topology": ...}, "cp2k", mo="homo-1")
+    plot_levels(orbitals, mo="homo", window=30)      # the eigenvalue diagram
+    weight_table(orbitals, "homo", top=10)           # the numbers, no plot
+
+    python scripts/plot_orbitals.py -s cp2k -f wfn=run-RESTART.wfn \
+           -f ao=run-ao_matrices-1_0_1.Log -f topology=run.pdb --mo homo
+    python scripts/plot_orbitals.py ... --levels     # the diagram
+    python scripts/plot_orbitals.py ... --list       # the frontier orbitals
+    python scripts/plot_orbitals.py ... --table      # atoms carrying the MO
+
+`plot_orbital` is the 3D viewer of the charge plots with the weights in place
+of the charges: grey where the orbital is not and red where it is (`colormap`),
+the atoms carrying it drawn larger (`size_by_weight`), and the hover giving the
+s/p/d split of each atom. `plot_levels` is an ordinary matplotlib figure — one
+column per spin channel, occupied levels blue, empty grey, the chosen one red,
+the gap written under it — so it lives in a plot panel like any curve.
+
+Note the second argument of both is the *code*, needed only when files are
+handed over; an orbital goes in `mo=`, and passing one positionally is refused
+rather than quietly ignored.
+
+
+## Saving a parsed run: `d2d/writers/`
+Parsing a 100 MB trajectory takes seconds, and a project that opens it in five
+places pays that five times. So a core data structure can be written out as it
+stands and read straight back:
+
+    from d2d.writers import save
+
+    save(trajectory, "run.d2d.npz")          # what it is decides how it is written
+    save(thermo, project_folder)             # into <project>/.d2d/
+    parse("d2d", "trajectory", {"file": "run.d2d.npz"})
+
+On the reference CP2K run: 102 MB of `.xyz` + `.cell`, 2025 frames of 768
+atoms — **3.7 s to parse, 0.2 s to load**, in a 35 MB file.
+
+There is a writer per core data structure in `d2d/writers/saved.py`
+(`structure`, `trajectory`, `thermodynamics`, `atomic_orbitals`) and a matching
+reader in `d2d/parsers/saved.py`, registered as the software `d2d` so the
+parsing layer treats a saved run like any other file:
+
+    parse("d2d", "structure",       {"file": ...})
+    parse("d2d", "thermodynamics",  {"file": ...})
+    parse("d2d", "atomic_orbitals", {"file": ...})
+
+`save` picks the writer from what it is given, so there is nothing to name;
+`write(data, path, "trajectory")` says it out loud when that is wanted.
+
+### The format
+A numpy archive, so nothing but numpy is needed and `numpy.load` alone is
+enough to look inside one. Every array goes in under its own name, and
+everything that is not one — the flexible dicts, the scalars, which structure
+this is — goes in as a single JSON entry:
+
+    run.d2d.npz
+      __d2d__        {"structure": "trajectory", "version": 1, "frames": "stacked", ...}
+      positions      float64 (2025, 768, 3)
+      cells          float64 (2025, 3, 3)
+      species        <U2     (768,)
+      arrays/charge  float64 (2025, 768)
+      info/step      int64   (2025,)
+
+Names are flat and '/' says where a value belongs: `arrays/charge` is per atom,
+`info/step` per frame, `structure/positions` the geometry a set of orbitals is
+drawn on. A run whose frames are alike — an MD run — is stacked along the frame
+axis; one whose frames differ (a mol2 of two molecules) is written frame by
+frame, and the header says which. A file from a newer d2d is refused rather
+than read wrong, and asking for the wrong structure says which one it holds.
+
+Nothing here detects anything: a saved file is loaded because it is named, the
+way every other file is. Autodetection is left for later, as are the options
+around it.
+
+### In the window
+The `Save…` button under the run list of the **Analysis** tab writes the
+selected run to `<folder>/.d2d/<name>.d2d.npz`. The folder then offers it back
+as the software `d2d` like any other run it holds — the same list, with no
+special case anywhere; `Load run…` names it by hand when that is wanted.
+
+## Workflows: `d2d/workflows/`
+The steps taken over and over, each written down once. Point at the folder a
+run is in and get the answer — no code named, no file roles filled in:
+
+    from d2d.workflows import run_workflow, available
+
+    result = run_workflow("convergence", "runs/npt")
+    print(result.summary)          # in words
+    result.values                  # the same as numbers
+    result.draw(figure)            # the picture that goes with it
+
+    python scripts/workflow.py convergence runs/npt -o convergence.png
+    python scripts/workflow.py --detect runs/npt     # what is in that folder
+    python scripts/workflow.py --list                # what workflows there are
+
+Nothing here needs the window, and the window adds nothing to it: a panel of
+the Analysis tab calls exactly these functions.
+
+### Detection: `d2d/workflows/detect.py`
+The one place in the library allowed to guess, so that the parsing layer under
+it stays exact.
+
+    detect(folder)                      everything that could be read here
+    detect(folder, "thermodynamics")    only what a convergence check needs
+    detect_one(folder, "thermodynamics")the best of them, or an error
+
+**No code is named in it.** Each parser says what its own files are called, in
+a `FILES` table next to the reader that takes them:
+
+```python
+# d2d/parsers/cp2k.py
+FILES = {
+    "thermodynamics": {"ener": "*.ener"},
+    "trajectory": {"pos": ("*-pos-*.xyz", "*-pos-*.pdb"), "cell": "*.cell"},
+}
+```
+
+so adding a code is one file to write — parser, roles and patterns together —
+and the detector needs no edit. `parsers.file_patterns(software, structure)`
+reads them back.
+
+Candidates are ranked: complete before partial, then a saved run (below), then
+how *particularly* the file was recognised — `ACF.dat` by name beats `*.pdb` by
+extension, which is what keeps a GROMACS `md.log` from being read as LAMMPS —
+then how many files matched, then the most recent. A parser none of whose
+required files are present is not offered at all, so a lone `.pdb` does not
+make a folder a Bader analysis.
+
+A folder is one run for now: only the files sitting in it are considered
+(and its `.d2d` folder), not what its subfolders hold.
+
+### Saved runs are preferred
+A run already parsed and saved (see *Saving a parsed run*) is offered before
+the files it came from — same data, a fraction of the time (15× on the
+reference CP2K trajectory). `force_parse=True`, or the checkbox in the window,
+ranks it last instead and reads the code's own files again, which is what to do
+when the run has grown since it was saved.
+
+### Convergence: the first workflow
+`d2d/analysers/convergence.py` does the arithmetic, `d2d/plotters/convergence.py`
+draws it, and `d2d/workflows/convergence.py` ties the two to a folder. For each
+quantity (temperature and potential energy by default, any of them on request):
+
+* **mean ± spread**, computed after equilibration, not over the whole run;
+* **the error on that mean**, counting the correlation between frames — an MD
+  run's frames are not independent samples, and `statistical_inefficiency`
+  measures by how much (often a factor of 100);
+* **the drift**, a straight line through the run, in units per picosecond, and
+  whether it is large enough to matter against the run's own spread;
+* **where the run settled**: the cut leaving the most independent samples,
+  which is the standard criterion and needs no threshold chosen. That is only
+  the start of the range: `end=` closes the other end, for a run whose tail
+  should not count — a job that was killed, a restart written into the same
+  file. `end=None` (default) is the end of the run, `end=0.8` four fifths of
+  the way in, `end=4000` a frame, `end=-200` two hundred frames from the end;
+* **whether what is left looks like a bell curve** — skew and excess kurtosis —
+  which is what a converged run gives.
+
+The plot puts the run on the left with the discarded transient greyed out and
+the mean ± spread drawn over the rest, and its distribution on the right,
+sideways so it shares the axis, with the gaussian of the same mean and spread
+over it.
+
+### Snapshots at the average volume
+For an NpT run: what did the box settle to, and which frames look like it —
+the structures worth carrying into the next calculation.
+
+    from d2d.workflows import run_workflow
+
+    result = run_workflow("snapshots", "runs/npt", n=10)
+    print(result.summary)
+    result.frames                          # the Structures, before anything is written
+    result.save("snapshots", format="xyz") # snapshots_frame0512.xyz, ...
+    result.save("snaps", format="pdb", one_file=True)
+
+    python scripts/workflow.py snapshots runs/npt -n 10 --save snapshots
+    python scripts/workflow.py snapshots runs/npt -n 5 --save s --as pdb --one-file
+
+It takes the **trajectory** and, when there is one, the **thermodynamics**, and
+works entirely off the core structures: a frame's volume is its own cell
+(`Structure.volume`), and the average comes from whichever carries a volume
+series — `Thermodynamics.volume` for LAMMPS and GROMACS, the frames themselves
+for CP2K, whose `.ener` has no volume column and whose `.cell` file fills the
+frames instead. Nothing about parsing appears anywhere in it.
+
+Two things decide which structures come out, and both are reported:
+
+* **the average is taken over the equilibrated part.** `cut='auto'` takes the
+  later of two answers: where the run starts sampling efficiently
+  (`equilibration_cut`) and where it stops trending (`burn_in`). The second
+  matters here in a way it does not for a plain average — a box on its way up
+  passes through its own final volume, and a frame from that moment matches
+  the average by coincidence while being nothing like the settled box. On the
+  reference CP2K run this moves the first snapshot from frame 38 (mid-ramp) to
+  frame 228. `cut=0.25` or `cut=400` says it by hand, and `end=` closes the
+  range at the top the same way (`end=0.8`, `end=1500`, `end=-200`) — the
+  snapshots then come only from between the two.
+* **the snapshots are spaced.** Left alone, the N closest frames are
+  consecutive — neighbours in an MD run have almost the same volume, so ten
+  best are ten views of one moment. They are kept at least one correlation
+  time apart (`statistical_inefficiency` of the volume); `spacing=1` allows
+  neighbours, and a run too short to give N that way has the spacing relaxed
+  rather than the list left short, with what was used reported.
+
+The report also says when the box has not settled, so snapshots from a run
+that is still moving are not passed off as equilibrated ones.
+
+`analysers/volume.py` does the arithmetic, `plotters/volume.py` draws it (the
+volume along the run with the chosen frames ringed, and its distribution), and
+`workflows/snapshots.py` ties them to a folder. **Nothing is written until it
+is asked for**: the frames come back first, and `result.save(...)` puts them
+where they should go.
+
+### Writing structures out: `d2d/writers/structures.py`
+The counterpart of `parsers/structures.py` — the formats every other program
+reads, for leaving this library rather than coming back to it:
+
+    write_xyz(structure, "frame.xyz")     # cell in the comment, extended-xyz style
+    write_pdb(structure, "frame.pdb")     # CRYST1, ATOM, CONECT
+    write_frames(frames, "snapshots", format="xyz", indices=[512, 1204])
+    save(structure, "frame.pdb")          # the format follows the name
+
+`write_frames` names each file after the frame it came from —
+`snapshots_frame0512.xyz`, zero-padded to the width of the largest index — or
+puts them all in one file (`one_file=True`), an xyz after another and a pdb as
+MODEL/ENDMDL. What is written is what this library reads: a frame written and
+parsed again is the frame that went in, cell and bonds included.
+
+### Adding a workflow
+Write the function, and add a line to `WORKFLOWS` in
+`d2d/workflows/base_workflow.py`:
+
+```python
+"snapshots": Workflow(key=..., label=..., description=...,
+                      structures=("trajectory", "thermodynamics"),
+                      optional=("thermodynamics",),
+                      run=average_volume_snapshots),
+```
+
+`structures` says which core data structures it needs — several is fine, and
+`read_runs` finds and reads them all, per structure, from a folder or from
+files named by hand. It returns a `Result` (`.summary`, `.values`,
+`.draw(figure)`, `.save(...)`, `.data`, `.runs`, `.files`, `.software`); a
+workflow producing something worth keeping fills `.save`, and `Save the
+structures…` appears on a panel's menu on its own. The window reads the same
+registry, so a new workflow shows up among the analyses with one run menu per
+structure it needs.
+
+## Projects: `d2d/projects.py`
+What is being worked on, where it lives, and where it got to. A project is a
+name, a folder, and everything one keeps in one's head about it: the status,
+the one thing to do next, what it is blocked on, the deadline, the code and
+the environment, the jobs running, the checks to make, and a log. None of it
+comes out of a calculation, so it lives beside the core data structures rather
+than among them, and it needs neither Qt nor numpy:
+
+    from d2d.projects import Projects
+
+    projects = Projects()
+    project = projects.add("CO2 reduction", "runs/co2rr")
+    project.next_action = "re-run the stalled surfaces with dispersion"
+    project.log("(211) freq job died — likely out of memory")
+    projects.save_one(project)
+
+**Where it is kept.** The list is central, in `~/.d2d/projects.json` — that is
+the one thing that has to be found without knowing where anything is, and it
+is what survives closing the window. What is *about* a project is written a
+second time into the project's own folder, `<project>/.d2d/project.json`, so
+that it travels with the run: a folder copied to another machine arrives with
+its log and its checklist. Both are read back and the newer one wins, which is
+what one wants when a folder has been worked on somewhere else. A project need
+not have a folder at all — one imported from the page, or one whose data sits
+on a cluster — and is then kept centrally and nowhere else.
+
+The record is the one the `lab-deck.html` page uses, key for key, so its JSON
+exports read and write as they are (`Projects.export()`,
+`Projects.import_from(path)`), and anything a file holds that this version does
+not know about is kept rather than dropped.
+
+## Graphical interface
+Optional, and separate from the library: everything in `d2d/gui/` calls the same
+`parse` and `plot_*` a script calls, and nothing outside that folder imports Qt.
+Working from a terminal is unchanged (`scripts/plot_thermo.py`).
+
+    python -m d2d.gui                    # start on the current folder
+    python -m d2d.gui runs/pbe -s cp2k   # start on a folder, with a code chosen
+    python scripts/d2d_gui.py            # same, without installing the package
+
+Needs PyQt5 and matplotlib: `pip install 'd2d[gui]'`.
+
+### Tabs
+Three: **Lab deck**, **Analysis**, **Inputs**.
+
+#### Lab deck
+Every project on one screen, and what each of them is waiting for. Along the
+top: how many projects are running, how many jobs are live and how many
+failed, how many things are waiting to be checked, and the next deadline. Then
+a search box, a chip per status with its count, and a card per project — the
+name, the status, the priority, the one thing to do next, a progress bar for a
+high-throughput campaign, and a line of small print (deadline, jobs running
+and failed, things to check, whether it is blocked, where the data is).
+
+Clicking a card opens the project: status, priority, next action (`✓ Mark
+done` logs it and clears the field for the next one), deadline, what it is
+waiting on, the software and environment, where the data is, and the folder
+the Analysis tab reads. Below that, four lists that grow a row at a time —
+**jobs** (what it is, machine, job ID, state), **campaigns** for
+high-throughput work (counts by state rather than a row per job, with a bar),
+**to do / to check**, and a timestamped **log**.
+
+Nothing polls a queue: a job list that pretends to know the queue is a job
+list that lies. `Cluster check` shows the commands to read the queue with
+(`squeue`, `sacct`, `qstat`, AiiDA, FireWorks, Snakemake) and the counts get
+typed in. `Export` and `Import` read and write the whole deck as JSON, in the
+shape the `lab-deck.html` page uses, so its `localStorage` exports come
+straight in.
+
+#### Analysis
+The projects on the left, what one makes of them on the right.
+
+*On the left*: the project being worked on (`+` starts one on a folder, `−`
+takes one off the list without touching its folder, `…` points it at another
+folder), a tree of its subfolders — one folder per run is the usual way to
+work, and clicking one reads that folder rather than the whole project — and
+what that folder holds. Runs already read and runs the folder merely looks
+like it holds are one list, the second marked `⟨read⟩`; double-clicking one
+reads it. `Load run…` opens the dialog that asks what the parsing layer asks:
+which code, which core data structure, and a file per role (`parsers.file_roles`,
+so a new parser shows up on its own), with a folder tree to double-click files
+from and fields that take a dropped file. `Save…` writes a run out (see
+*Saving a parsed run*), `Forget` takes it out of the panels, `Look again`
+re-reads the folder after it has changed.
+
+*On the right*: one to four panels, `Add panel` / `Remove panel`. Each panel
+is an analysis, the run(s) it works on, and two rows of controls:
+
+    [ analysis ▾ ]  Run  Clear  Save… ▾  Options
+    [ the run(s) it works on ]
+    [ data-processing options ]        what the numbers are worked out from
+    [ plotting options ]               what the drawing looks like
+    [ the picture ]
+
+so the closer a control is to the picture, the less it changes what is in it.
+`Options` folds both rows away, which is what four panels on one screen need.
+A run menu offers the runs already read and, after them, what the folder holds
+and nothing has read yet — so pointing at a folder and pressing `Run` is
+enough, and a run is parsed once however many panels ask for it. `Save… ▾`
+holds the picture (png/pdf/svg/eps at a chosen dpi, or the page as `.html` or
+`.png`), `Open in a browser`, and — for an analysis that produces structures —
+`Save the structures…` as .xyz or .pdb.
+
+What the analyses are:
+
+* *Thermodynamic quantities*: its quantities, x axis and title.
+* *Check convergence*: the workflow. Processing: which quantities, against
+  what, and `average over auto to end` — the range the mean, the drift and the
+  verdict are taken over (`auto`, a fraction like `0.2`, a frame like `500`,
+  or `-100` for a hundred frames from the end). Plotting: title and bins. The
+  report is beside the picture.
+* *Structure in 3D (charges)*: processing is which frame; plotting is `colour
+  by`, which offers everything the structure holds per atom and starts on its
+  charges, so a `.mol2` or a Bader analysis draws its charges with no setting
+  up, plus `size by`, `colours`, `style`, the ends of the scale and the cell.
+  `protons` appears when the quantity is a count of electrons, as a Bader
+  analysis gives: `Z` for an all-electron calculation, `C=4 H=1 S=6` for the
+  valence of the pseudopotentials, and the colours become net charges.
+* *Snapshots at the average volume*: the workflow, which wants a trajectory
+  and optionally a thermodynamics. Processing: how many, the same
+  `average over … to …` range, and how far apart they must be.
+* *Orbitals in 3D*: processing is the orbital — a spin box that starts on the
+  HOMO and says where it is (`HOMO-1, -12.25 eV, 2.00 e`), with a spin
+  selector for an open-shell run; plotting is the colours, the style, whether
+  to size the atoms by weight, and the cell.
+* *Orbital levels*: the eigenvalue diagram of the same calculation, the
+  orbital chosen above marked in red — so the two sit side by side and the
+  diagram is how one picks the next orbital to look at.
+
+#### Inputs
+Empty. Writing input files for a code will live here.
+
+Tabs and panels are built once and kept, so switching between them changes
+nothing: projects, paths typed, runs read and plots drawn are still there.
+Same for a panel taken off the grid and put back.
+
+### Adding an analysis to the window
+An analysis is registered in `d2d/gui/analyses.py`: the core data structure(s)
+it needs, what it draws on, a widget per row of controls, and a call that does
+it with the library's own plotter or workflow. That is the only file to touch;
+a panel knows nothing else about it.
+
+```python
+Analysis(key="bands", label="Band structure", structures=("electronic",),
+         processing=None, plotting=BandsOptions, run=draw_bands)
+```
+
+`structures` is one slot per run it wants, main first; a slot may be a tuple
+(`("structure", "trajectory")`) for one that takes either, and a slot named in
+`optional` may be left empty. A control belongs to `processing` when it
+changes what the numbers are, and to `plotting` when it only changes how they
+are drawn. Both widgets answer `refresh(dataset)` and `values()`.
+
+    run(figure, runs, values) -> Outcome
+
+`runs` is one read run per core data structure, `values` is both rows of
+controls together, and `Outcome` carries the page's HTML when the analysis
+draws one (`canvas="page"`), what it found in words, and how to write out
+anything it made. Library plotters take `figure=` or return their HTML, and in
+both cases neither show nor save anything themselves. A panel holds a figure
+and a page at once and shows whichever the analysis asks for, so a plot is
+still there after switching analysis and back.
+
+### Showing a page in the window
+Qt WebEngine is a browser inside the window, and some builds of it do not get
+on with the machine they are on: they do not draw a blank panel, they stop the
+process with a segmentation fault and take every loaded run with it. Anaconda's
+`qt-webengine` on an NVIDIA machine is one of them.
+
+So it is never tried in the window. `d2d/gui/webprobe.py` opens a page in a
+process of its own and reports whether WebGL drew — a colour put in a canvas
+and read back out, since a broken build hands out a context that draws
+nothing — and `d2d/gui/web.py` keeps the answer in
+`~/.cache/d2d/webengine.json`, so it costs a few seconds once per machine.
+
+* it works → the 3D view is drawn in the panel, and that is remembered.
+* it crashed → the panel says so, `Plot` opens the page in your browser, and
+  the crash is remembered too rather than run into again every time.
+* it drew nothing → the browser again, but nothing is remembered: a screen
+  that has gone to sleep takes the graphics context with it on some machines,
+  so this is looked at afresh every time you plot.
+* `D2D_WEBVIEW=off` chooses the browser whatever the probe says.
+
+When the probe says the build is broken, the cure is a Qt from PyPI rather
+than from conda, in an environment of its own so nothing else is disturbed:
+
+    python -m venv ~/.venvs/d2d
+    ~/.venvs/d2d/bin/pip install 'd2d[gui]'      # PyQt5 + PyQtWebEngine wheels
+
+Without PyQtWebEngine at all, or on a machine with no screen, the same
+browser path is taken — the plot itself depends on none of it.
