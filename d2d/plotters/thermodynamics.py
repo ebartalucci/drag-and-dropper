@@ -18,6 +18,7 @@ import matplotlib.pyplot as plt
 
 from ..core.thermodynamics import Thermodynamics
 from ..parsers import parse
+from .style import PLOT_STYLE
 
 
 def plot_thermo(
@@ -75,25 +76,25 @@ def plot_thermo(
 
     names = [quantity] if isinstance(quantity, str) else list(quantity)
 
-    if figure is None:
-        fig, axes = plt.subplots(
-            len(names), 1, sharex=True, squeeze=False,
-            figsize=(8, 2.6 * len(names)), dpi=120,
-        )
-    else:
-        fig = figure
-        fig.clear()
-        axes = fig.subplots(len(names), 1, sharex=True, squeeze=False)
-    axes = axes[:, 0]
+    with plt.style.context(PLOT_STYLE):
+        if figure is None:
+            fig, axes = plt.subplots(
+                len(names), 1, sharex=True, squeeze=False,
+                figsize=(8, 2.6 * len(names)), dpi=120,
+            )
+        else:
+            fig = figure
+            fig.clear()
+            axes = fig.subplots(len(names), 1, sharex=True, squeeze=False)
+        axes = axes[:, 0]
 
-    for ax, name in zip(axes, names):
-        ax.plot(thermo.get(x), thermo.get(name), lw=0.8)
-        ax.set_ylabel(thermo.label(name))
-        ax.grid(alpha=0.3)
+        for ax, name in zip(axes, names):
+            ax.plot(thermo.get(x), thermo.get(name))
+            ax.set_ylabel(thermo.label(name))
 
-    axes[-1].set_xlabel(thermo.label(x))
-    axes[0].set_title(_title(thermo) if title is None else title, fontsize=10)
-    fig.tight_layout()
+        axes[-1].set_xlabel(thermo.label(x))
+        axes[0].set_title(_title(thermo) if title is None else title)
+        fig.tight_layout()
 
     if output_file:
         fig.savefig(output_file, bbox_inches="tight")

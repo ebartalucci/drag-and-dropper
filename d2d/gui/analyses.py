@@ -52,6 +52,8 @@ from PyQt5.QtWidgets import (
 )
 
 from ..plotters import (
+    build_bandstructure_figure,
+    build_dos_figure,
     plot_charges,
     plot_levels,
     plot_orbital,
@@ -711,6 +713,144 @@ def draw_levels(figure, runs, values) -> Outcome:
     return Outcome()
 
 
+# --- band structure and density of states ----------------------------------
+
+
+class EnergyPlotting(Options):
+    """
+    How a band structure or a DOS is drawn: its title, the energy window shown
+    and whether the Fermi level is put at zero. Both plots answer the same three
+    questions, so they share this one row of controls.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(the run is described by default)")
+
+        self.emin = QLineEdit("-6")
+        self.emin.setMaximumWidth(56)
+        self.emin.setToolTip("lowest energy shown, in eV; empty for the whole range")
+        self.emax = QLineEdit("6")
+        self.emax.setMaximumWidth(56)
+        self.emax.setToolTip("highest energy shown, in eV; empty for the whole range")
+
+        self.shift = QCheckBox("E_F = 0")
+        self.shift.setChecked(True)
+        self.shift.setToolTip("put the Fermi level at zero on the energy axis")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("title"))
+        layout.addWidget(self.title, 1)
+        layout.addWidget(QLabel("energy"))
+        layout.addWidget(self.emin)
+        layout.addWidget(QLabel("to"))
+        layout.addWidget(self.emax)
+        layout.addWidget(self.shift)
+
+    def values(self) -> dict:
+        return {
+            "title": self.title.text().strip() or None,
+            "elim": _energy_window(self.emin.text(), self.emax.text()),
+            "shift_efermi": self.shift.isChecked(),
+        }
+
+
+def _energy_window(lo_text: str, hi_text: str):
+    """The (emin, emax) window a plot is limited to, or None for the whole range."""
+    lo, hi = lo_text.strip(), hi_text.strip()
+    if not lo and not hi:
+        return None
+    try:
+        return (float(lo), float(hi))
+    except ValueError:
+        raise ValueError(
+            "the energy window is two numbers in eV (e.g. -6 and 6), or both "
+            "empty for the whole range"
+        ) from None
+
+
+class DosProcessing(Options):
+    """
+    Whether to Gaussian-broaden the DOS, and by how much.
+
+    The one step that turns a code's discrete eigenvalues (e.g. CP2K .pdos) into
+    a curve; the same tick works for every code's DOS, so it lives on the top
+    (processing) row rather than in any one parser.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.smear = QCheckBox("smear")
+        self.smear.setChecked(True)
+        self.smear.setToolTip(
+            "Gaussian-broaden the DOS - needed for discrete eigenvalues (CP2K), "
+            "optional extra broadening for an already-gridded DOS (QE, VASP)"
+        )
+        self.width = QLineEdit("0.1")
+        self.width.setMaximumWidth(56)
+        self.width.setToolTip("Gaussian width in eV")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.smear)
+        layout.addWidget(QLabel("width"))
+        layout.addWidget(self.width)
+        layout.addStretch(1)
+
+    def values(self) -> dict:
+        try:
+            width = float(self.width.text())
+        except ValueError:
+            raise ValueError("the smearing width is a number in eV, e.g. 0.1") from None
+        return {"smear": self.smear.isChecked(), "smear_width": width}
+
+
+class DosPlotting(EnergyPlotting):
+    """The shared energy controls, plus which projection of the DOS to draw."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.projection = QComboBox()
+        self.projection.addItems(["total", "element", "orbital", "fragment"])
+        self.projection.setToolTip(
+            "break the DOS into per-element, per-orbital or per-fragment curves"
+        )
+        self.layout().addWidget(QLabel("by"))
+        self.layout().addWidget(self.projection)
+
+    def values(self) -> dict:
+        return {**super().values(), "projection": self.projection.currentText()}
+
+
+def draw_bands(figure, runs, values) -> Outcome:
+    build_bandstructure_figure(
+        runs["electronic"].data,
+        figure=figure,
+        title=values["title"],
+        elim=values["elim"],
+        shift_efermi=values["shift_efermi"],
+    )
+    return Outcome()
+
+
+def draw_dos(figure, runs, values) -> Outcome:
+    build_dos_figure(
+        runs["electronic"].data,
+        figure=figure,
+        title=values["title"],
+        elim=values["elim"],
+        shift_efermi=values["shift_efermi"],
+        projection=values["projection"],
+        smear=values["smear"],
+        smear_width=values["smear_width"],
+    )
+    return Outcome()
+
+
 # --- the workflows ---------------------------------------------------------
 
 
@@ -859,6 +999,21 @@ ANALYSES = [
         processing=OrbitalPicker,
         plotting=OrbitalLevelsPlotting,
         run=draw_levels,
+    ),
+    Analysis(
+        key="bands",
+        label="Band structure",
+        structures=("electronic",),
+        plotting=EnergyPlotting,
+        run=draw_bands,
+    ),
+    Analysis(
+        key="dos",
+        label="Density of states",
+        structures=("electronic",),
+        processing=DosProcessing,
+        plotting=DosPlotting,
+        run=draw_dos,
     ),
 ]
 

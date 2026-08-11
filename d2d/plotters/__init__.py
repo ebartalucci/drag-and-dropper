@@ -23,6 +23,10 @@ _WHERE = {
     "plot_levels": "orbitals",
     "view_molecule": "molecule3d",
     "molecule_html": "molecule3d",
+    "plot_bandstructure": "bandstructure",
+    "build_bandstructure_figure": "bandstructure",
+    "plot_dos": "dos",
+    "build_dos_figure": "dos",
 }
 
 __all__ = sorted(_WHERE)

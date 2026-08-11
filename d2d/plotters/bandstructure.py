@@ -37,20 +37,22 @@ import numpy as np
 
 from d2d.core.electronic import SpinType
 
-# Default colour theme. Override any subset via the `theme=` argument, e.g.
-#   plot_bandstructure(path, theme={"band_up": "green", "bg": "white"})
+# Default colour theme - a light look matching the thermodynamics plots (white
+# background, matplotlib's own line colours, a subtle grey grid). Override any
+# subset via the `theme=` argument, e.g.
+#   plot_bandstructure(path, theme={"band_up": "green", "bg": "black"})
 DEFAULT_THEME = dict(
-    bg        = "#0d1117",
-    axes_bg   = "#0d1117",
-    band_up   = "#4fc3f7",   # light blue  – spin up / noncollinear / plain
-    band_dn   = "#ef9a9a",   # soft red    – spin down
-    fermi     = "#ffb74d",   # amber
-    hs_line   = "#30363d",
-    grid      = "#161b22",
-    text      = "#c9d1d9",
-    title     = "#f0f6fc",
-    tick      = "#8b949e",
-    spine     = "#30363d",
+    bg        = "white",
+    axes_bg   = "white",
+    band_up   = "#1f77b4",   # matplotlib blue – spin up / noncollinear / plain
+    band_dn   = "#d62728",   # matplotlib red  – spin down
+    fermi     = "#666666",   # grey dashed Fermi line
+    hs_line   = "#999999",   # high-symmetry verticals
+    grid      = "#cccccc",
+    text      = "black",
+    title     = "black",
+    tick      = "black",
+    spine     = "#333333",
 )
 
 
@@ -89,7 +91,8 @@ def _normalize_source(structure):
 
 
 def build_bandstructure_figure(structure, backend="static", shift_efermi=True,
-                                elim=(-6, 6), title=None, theme=None, linewidth=0.9):
+                                elim=(-6, 6), title=None, theme=None, linewidth=0.9,
+                                figure=None):
     """
     Pure figure builder - see module docstring for GUI-embedding usage.
 
@@ -104,6 +107,10 @@ def build_bandstructure_figure(structure, backend="static", shift_efermi=True,
     title        : str or None – figure title (auto-generated if None)
     theme        : dict or None – overrides any subset of DEFAULT_THEME colors
     linewidth    : float – band line width
+    figure       : matplotlib.figure.Figure or None – static backend only. When
+                   given, it is cleared and drawn into (the axes come from it), so
+                   a long-lived GUI canvas is reused instead of a new figure being
+                   made each time. Ignored by the interactive backend.
 
     Returns
     -------
@@ -144,7 +151,7 @@ def build_bandstructure_figure(structure, backend="static", shift_efermi=True,
     )
 
     if backend == "static":
-        return _build_static(spec)
+        return _build_static(spec, figure=figure)
     elif backend == "interactive":
         return _build_interactive(spec)
     else:
@@ -225,22 +232,36 @@ def plot_bandstructure(source, output_file=None, backend="static", code=None,
 # Static backend (matplotlib)
 # --------------------------------------------------------------------------
 
-def _build_static(spec):
-    """Build (never save/show/close) the matplotlib figure for `spec`."""
+def _build_static(spec, figure=None):
+    """
+    Build (never save/show/close) the matplotlib figure for `spec`.
+
+    When `figure` is given it is cleared and drawn into - what a GUI hands over
+    so its one long-lived canvas is reused - otherwise a fresh figure is made.
+    """
     import matplotlib.pyplot as plt
+
+    from .style import PLOT_STYLE
 
     theme = spec.theme
     bs = spec.bs
 
-    # Scoped to this figure's creation only - a plain plt.style.use("default")
-    # would mutate global rcParams for the whole process, which is a problem
-    # once this is called repeatedly from a long-lived GUI app.
-    with plt.style.context("default"):
+    # Scoped to this figure's creation only - a plain plt.style.use(...) would
+    # mutate global rcParams for the whole process, which is a problem once this
+    # is called repeatedly from a long-lived GUI app.
+    with plt.style.context(PLOT_STYLE):
         if spec.spin_resolved:
-            fig, (ax_up, ax_dn) = plt.subplots(
-                1, 2, figsize=(12, 6), dpi=150, sharey=True,
-                gridspec_kw={"wspace": 0.05},
-            )
+            if figure is None:
+                fig, (ax_up, ax_dn) = plt.subplots(
+                    1, 2, figsize=(12, 6), dpi=150, sharey=True,
+                    gridspec_kw={"wspace": 0.05},
+                )
+            else:
+                fig = figure
+                fig.clear()
+                ax_up, ax_dn = fig.subplots(
+                    1, 2, sharey=True, gridspec_kw={"wspace": 0.05},
+                )
             fig.patch.set_facecolor(theme["bg"])
 
             for ax, eig, spin_label, color in [
@@ -261,7 +282,12 @@ def _build_static(spec):
                          fontweight="bold", y=1.01)
 
         else:
-            fig, ax = plt.subplots(figsize=(8, 6), dpi=150)
+            if figure is None:
+                fig, ax = plt.subplots(figsize=(8, 6), dpi=150)
+            else:
+                fig = figure
+                fig.clear()
+                ax = fig.subplots()
             fig.patch.set_facecolor(theme["bg"])
             _mpl_style_axes(ax, theme)
 

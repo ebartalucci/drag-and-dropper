@@ -5,6 +5,52 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
 
+# What a VASP run's files are usually called, per core data structure it fills.
+# Everything an electronic-structure plot needs lives in the one vasprun.xml.
+FILES = {
+    "electronic": {"vasprun": "vasprun.xml"},
+}
+
+
+def electronic(vasprun, *, convert_units: bool = True) -> ElectronicStructure:
+    """
+    A VASP run's electronic structure from its vasprun.xml: the band structure,
+    the density of states, or both - whichever the file holds - in one
+    ElectronicStructure. This is what `parse("vasp", "electronic", ...)` calls,
+    and what the GUI's band-structure and DOS analyses draw.
+
+    `convert_units` is accepted for a uniform parser signature; VASP already
+    writes energies in eV, the canonical unit, so there is nothing to convert.
+    """
+    path = Path(vasprun)
+    if path.is_dir():
+        path = path / "vasprun.xml"
+    if not path.exists():
+        raise FileNotFoundError(f"Cannot find vasprun.xml at: {path}")
+
+    # A band run has no <dos> and a DOS run no band path, so each half is
+    # optional; only a file with neither is an error the caller should see.
+    try:
+        result = read_bands(path)
+    except (ValueError, RuntimeError, KeyError, IndexError):
+        result = None
+    try:
+        dos_result = read_dos(path)
+    except (ValueError, RuntimeError, KeyError, IndexError):
+        dos_result = None
+
+    if result is None and dos_result is None:
+        raise ValueError(
+            f"{path} holds neither a band structure nor a density of states "
+            "to read."
+        )
+    if result is None:
+        return dos_result
+    if dos_result is not None:
+        result.dos = dos_result.dos
+    return result
+
+
 def read_bands(path: str | Path) -> ElectronicStructure:
     """
     Parse a vasprun.xml and return an ElectronicStructure containing
