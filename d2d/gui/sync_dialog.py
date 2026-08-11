@@ -359,9 +359,15 @@ class PlanWorker(QThread):
         super().__init__(parent)
         self.jobs = jobs                    # [(Remote, Cluster)]
         self.project_path = project_path
+        self._stop = False
+
+    def stop(self) -> None:
+        self._stop = True
 
     def run(self) -> None:
         for remote, cluster in self.jobs:
+            if self._stop:
+                return
             self.asking.emit(f"asking {cluster.name or cluster.host}…")
             try:
                 self.answered.emit(
@@ -774,10 +780,34 @@ class SyncDialog(QDialog):
 
     def _close_worker(self) -> None:
         """A window closed mid-transfer stops it rather than leaving it going."""
-        if self.worker is not None and self.worker.isRunning():
-            if hasattr(self.worker, "stop"):
-                self.worker.stop()
-            self.worker.wait(5000)
+        worker, self.worker = self.worker, None
+        if worker is not None and worker.isRunning():
+            _let_go(worker)
+
+
+# workers still going after the window that started them has closed
+_LEAVING: set = set()
+
+
+def _let_go(worker: QThread) -> None:
+    """
+    Ask a worker to stop, and let it outlive the window that started it.
+
+    It cannot simply be waited on: rsync stops between files, and a large one
+    can take minutes, so waiting would hold the window open on a close. It
+    cannot simply be dropped either - a QThread freed while its thread runs
+    ends the program, and a signal arriving in a closed window is worse than
+    no signal at all. So it is cut loose from the window, kept alive here
+    with nothing listening to it, and forgotten as it ends.
+    """
+    worker.stop()
+    try:
+        worker.disconnect()
+    except TypeError:                       # nothing was connected
+        pass
+    worker.setParent(None)
+    _LEAVING.add(worker)
+    worker.finished.connect(lambda: _LEAVING.discard(worker))
 
 
 def _walk(item: QTreeWidgetItem):

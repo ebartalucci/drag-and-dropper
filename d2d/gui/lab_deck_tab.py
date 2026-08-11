@@ -270,9 +270,13 @@ class ProjectCard(QFrame):
         return label
 
     def mouseReleaseEvent(self, event):  # noqa: N802 (Qt name)
+        # Qt first, then the click: opening a project redraws the deck, which
+        # frees this very card, and anything done here afterwards would be
+        # done on a card that is gone. The signal is delivered queued (see
+        # `_refresh_cards`) so that the redraw happens once this has returned.
+        super().mouseReleaseEvent(event)
         if event.button() == Qt.LeftButton:
             self.opened.emit(self.project.id)
-        super().mouseReleaseEvent(event)
 
 
 # --- everything about one project ------------------------------------------
@@ -518,7 +522,9 @@ class ProjectDialog(QDialog):
         been typed rather than under it.
         """
         self.session.save_project(self.project)
-        SyncDialog(self.session, self.project, self).exec_()
+        sync = SyncDialog(self.session, self.project, self)
+        sync.exec_()
+        sync.deleteLater()
         if self.project.path is not None:
             self.session.look()
 
@@ -775,7 +781,12 @@ def _drop(widget) -> None:
     Now rather than when Qt gets round to it: a readout redrawn twice before
     the event loop runs would otherwise be two readouts, and whatever went
     looking through the window would find the old one.
+
+    Hidden before it is unparented: a visible widget with no parent is a
+    window of its own, and one made and destroyed in the same breath is what
+    X complains about (BadWindow on a window nobody ever meant to open).
     """
+    widget.hide()
     widget.setParent(None)
     widget.deleteLater()
 
@@ -978,7 +989,11 @@ class LabDeckTab(QWidget):
         self._columns = columns
         for index, project in enumerate(shown):
             card = ProjectCard(project)
-            card.opened.connect(self.open_project)
+            # Queued: the project window writes the project as it is used, and
+            # every write redraws the deck and frees the cards. Opening it
+            # from the event loop rather than from inside the card's own mouse
+            # event keeps the card off the stack while that happens.
+            card.opened.connect(self.open_project, Qt.QueuedConnection)
             self.grid.addWidget(card, index // columns, index % columns)
 
     def resizeEvent(self, event):  # noqa: N802 (Qt name)
@@ -1008,7 +1023,12 @@ class LabDeckTab(QWidget):
 
         dialog = ProjectDialog(self.session, project, self)
         dialog.exec_()
-        if dialog.deleted:
+        # freed rather than left hanging off the deck: it is a child of this
+        # tab, so without this every project ever opened stays alive, windows
+        # and all, until the program ends
+        deleted = dialog.deleted
+        dialog.deleteLater()
+        if deleted:
             self.session.projects.remove(project)
             if self.session.project is project:
                 self.session.use(None)
@@ -1021,7 +1041,9 @@ class LabDeckTab(QWidget):
 
     def clusters(self) -> None:
         """The machines, edited once for every project that pulls off one."""
-        ClustersDialog(self.session.projects, self).exec_()
+        dialog = ClustersDialog(self.session.projects, self)
+        dialog.exec_()
+        dialog.deleteLater()
         self.refresh()
 
     def cluster_check(self) -> None:
@@ -1044,6 +1066,7 @@ class LabDeckTab(QWidget):
         layout.addWidget(text, 1)
         layout.addLayout(buttons)
         dialog.exec_()
+        dialog.deleteLater()
 
     def export(self) -> None:
         start = Path.home() / f"labdeck-{datetime.now():%Y-%m-%d}.json"
