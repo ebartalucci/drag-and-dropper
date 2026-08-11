@@ -1,0 +1,1064 @@
+"""
+Analysis tab: the projects on the left, what one makes of them on the right.
+
+On the left is where the data is - the projects, the folder of a project one
+is standing in, and the runs that folder holds. On the right is what to do
+with it: up to four panels, each one a run, an analysis and its controls, and
+each panel's controls in two rows - what the numbers are worked out from above
+what the drawing looks like, the second sitting directly above the picture.
+
+A panel knows nothing about any particular plot or workflow: it offers what
+`analyses.ANALYSES` holds and calls it (see that module). Panels are built
+once and hidden rather than destroyed, so a panel taken off the grid and put
+back is the one that was there, plot and all.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from matplotlib.figure import Figure
+
+try:  # matplotlib >= 3.5
+    from matplotlib.backends.backend_qtagg import (
+        FigureCanvasQTAgg as FigureCanvas,
+        NavigationToolbar2QT as NavigationToolbar,
+    )
+except ImportError:  # older matplotlib
+    from matplotlib.backends.backend_qt5agg import (
+        FigureCanvasQTAgg as FigureCanvas,
+        NavigationToolbar2QT as NavigationToolbar,
+    )
+
+from PyQt5.QtCore import QDir, QSize, Qt
+from PyQt5.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QFileSystemModel,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QSpinBox,
+    QSplitter,
+    QStackedWidget,
+    QToolButton,
+    QTreeView,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
+
+from ..writers import save as save_run
+from ..writers.saved import SUFFIX
+from . import web
+from .analyses import ANALYSES, NoOptions, slot_name, takes
+from .load_dialog import LoadRunDialog
+from .session import Session
+
+MAX_PANELS = 4
+FORMATS = {
+    "PNG (*.png)": ".png",
+    "PDF (*.pdf)": ".pdf",
+    "SVG (*.svg)": ".svg",
+    "EPS (*.eps)": ".eps",
+}
+# a page is saved as itself, and as a picture of what is on screen
+PAGE_FORMATS = {
+    "Web page (*.html)": ".html",
+    "PNG (*.png)": ".png",
+}
+FRAMES = {"xyz (*.xyz)": "xyz", "pdb (*.pdb)": "pdb"}
+
+NOT_READ = "⟨read⟩ "        # marks a run the folder holds but nothing has read
+NOTHING = "(none)"
+
+
+# --------------------------------------------------------------------- left
+
+
+class ProjectPanel(QWidget):
+    """The projects, the folder of one in use, and the runs it holds."""
+
+    def __init__(self, session: Session, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self.dialog: LoadRunDialog | None = None
+
+        splitter = QSplitter(Qt.Vertical)
+        splitter.addWidget(self._project_box())
+        splitter.addWidget(self._runs_box())
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(splitter)
+
+        session.projects_changed.connect(self._refresh_projects)
+        session.project_changed.connect(self._on_folder_changed)
+        session.datasets_changed.connect(self._refresh_runs)
+        self._refresh_projects()
+
+    # ------------------------------------------------------------------ ui
+
+    def _project_box(self) -> QGroupBox:
+        box = QGroupBox("Projects")
+
+        self.projects = QComboBox()
+        self.projects.setToolTip("the project being worked on")
+        self.projects.currentIndexChanged.connect(self._on_project_chosen)
+
+        add = QToolButton()
+        add.setText("+")
+        add.setToolTip("start a project on a folder")
+        add.clicked.connect(self.add_project)
+
+        remove = QToolButton()
+        remove.setText("−")
+        remove.setToolTip(
+            "take this project off the list; nothing in its folder is touched"
+        )
+        remove.clicked.connect(self.remove_project)
+
+        folder = QToolButton()
+        folder.setText("…")
+        folder.setToolTip("point this project at another folder")
+        folder.clicked.connect(self.set_folder)
+
+        row = QHBoxLayout()
+        row.addWidget(self.projects, 1)
+        row.addWidget(add)
+        row.addWidget(remove)
+        row.addWidget(folder)
+
+        self.model = QFileSystemModel()
+        self.model.setFilter(QDir.Dirs | QDir.NoDotAndDotDot)
+        self.tree = QTreeView()
+        self.tree.setModel(self.model)
+        for column in (1, 2, 3):
+            self.tree.hideColumn(column)
+        self.tree.setHeaderHidden(True)
+        self.tree.setToolTip(
+            "a subfolder of the project to work in; the project itself when "
+            "none is chosen"
+        )
+        self.tree.clicked.connect(self._on_subfolder_chosen)
+
+        self.tree.setMinimumHeight(80)
+
+        self.where = QLabel()
+        self.where.setWordWrap(True)
+        self.where.setStyleSheet("color:#555")
+
+        whole = QPushButton("Whole project")
+        whole.setToolTip("work in the project folder itself again")
+        whole.clicked.connect(self._use_project_folder)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.where, 1)
+        bottom.addWidget(whole)
+
+        layout = QVBoxLayout(box)
+        layout.addLayout(row)
+        layout.addWidget(self.tree, 1)
+        layout.addLayout(bottom)
+        return box
+
+    def _runs_box(self) -> QGroupBox:
+        box = QGroupBox("Runs in this folder")
+
+        self.runs = QListWidget()
+        self.runs.setToolTip(
+            "what this folder holds and what has been read; double-click "
+            "something not read yet to read it"
+        )
+        self.runs.currentItemChanged.connect(self._show_details)
+        self.runs.itemDoubleClicked.connect(self._read_item)
+
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.details.setMaximumHeight(120)
+        self.details.setPlaceholderText("what a run holds")
+
+        read = QPushButton("Read")
+        read.setToolTip("parse the run chosen above, so a panel can plot it")
+        read.clicked.connect(lambda: self._read_item(self.runs.currentItem()))
+
+        by_hand = QPushButton("Load run…")
+        by_hand.setToolTip(
+            "name the files yourself, for a run the folder does not give away"
+        )
+        by_hand.clicked.connect(self.load_by_hand)
+
+        again = QPushButton("Look again")
+        again.setToolTip("look at the folder again, after it has changed")
+        again.clicked.connect(lambda: self.session.look())
+
+        keep = QPushButton("Save…")
+        keep.setToolTip(
+            "write this run as it stands, so that it can be loaded again "
+            "without parsing the files it came from (software 'd2d')"
+        )
+        keep.clicked.connect(self.save_run)
+
+        drop = QPushButton("Forget")
+        drop.setToolTip("take this run out of the panels; the files stay")
+        drop.clicked.connect(self.forget_run)
+
+        top = QHBoxLayout()
+        top.addWidget(read)
+        top.addWidget(by_hand)
+        top.addWidget(again)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(keep)
+        bottom.addWidget(drop)
+        bottom.addStretch(1)
+
+        layout = QVBoxLayout(box)
+        layout.addWidget(self.runs, 1)
+        layout.addWidget(self.details)
+        layout.addLayout(top)
+        layout.addLayout(bottom)
+        return box
+
+    # -------------------------------------------------------------- projects
+
+    def _refresh_projects(self) -> None:
+        """Offer the projects there are, staying on the one in use."""
+        wanted = self.session.project.id if self.session.project else None
+
+        self.projects.blockSignals(True)
+        self.projects.clear()
+        self.projects.addItem(NOTHING, None)
+        for project in self.session.projects:
+            label = project.name or "(unnamed)"
+            if project.path is None:
+                label += "  - no folder"
+            self.projects.addItem(label, project.id)
+        index = self.projects.findData(wanted)
+        self.projects.setCurrentIndex(max(index, 0))
+        self.projects.blockSignals(False)
+
+        self._show_folder()
+
+    def _on_project_chosen(self, _index: int) -> None:
+        project = self.session.projects.get(self.projects.currentData())
+        if project is not None and project.path is None:
+            self.session.message.emit(
+                f"{project.name} has no folder yet: '…' points it at one"
+            )
+        self.session.use(project)
+        self._show_folder()
+
+    def add_project(self) -> None:
+        """Start a project on a folder, named after it unless renamed."""
+        folder = QFileDialog.getExistingDirectory(
+            self, "The folder this project lives in",
+            str(self.session.project_dir),
+        )
+        if not folder:
+            return
+
+        name, said = QInputDialog.getText(
+            self, "New project", "What is it called?",
+            text=Path(folder).name,
+        )
+        if not said:
+            return
+
+        project = self.session.projects.add(name.strip(), folder)
+        self.session.use(project)
+        self.session.message.emit(f"project {project.name}: {folder}")
+
+    def remove_project(self) -> None:
+        project = self.session.projects.get(self.projects.currentData())
+        if project is None:
+            return
+        answer = QMessageBox.question(
+            self, "Remove this project",
+            f"Take {project.name or 'this project'} off the list?\n\n"
+            f"Nothing in its folder is touched.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        self.session.projects.remove(project)
+        self.session.use(next(iter(self.session.projects), None))
+
+    def set_folder(self) -> None:
+        """Point the project in use at a folder, or at another one."""
+        project = self.session.projects.get(self.projects.currentData())
+        if project is None:
+            QMessageBox.information(
+                self, "No project", "Choose a project first, or start one."
+            )
+            return
+
+        folder = QFileDialog.getExistingDirectory(
+            self, "The folder this project lives in",
+            str(project.path or self.session.project_dir),
+        )
+        if not folder:
+            return
+        project.path = Path(folder)
+        self.session.save_project(project)
+        self.session.use(project)
+
+    def _use_project_folder(self) -> None:
+        project = self.session.project
+        if project is not None and project.path is not None:
+            self.session.use(project, project.path)
+
+    def _on_subfolder_chosen(self, index) -> None:
+        path = Path(self.model.filePath(index))
+        if path.is_dir():
+            self.session.use(self.session.project, path)
+
+    def _on_folder_changed(self, _folder) -> None:
+        self._show_folder()
+
+    def _show_folder(self) -> None:
+        """Root the tree at the project and say which folder is being read."""
+        project = self.session.project
+        root = project.path if project is not None else None
+
+        if root is not None and Path(root).is_dir():
+            self.model.setRootPath(str(root))
+            self.tree.setRootIndex(self.model.index(str(root)))
+            self.tree.setEnabled(True)
+        else:
+            self.tree.setEnabled(False)
+
+        self.where.setText("reading: " + self._inside())
+        self.where.setToolTip(str(self.session.project_dir))
+
+    def _inside(self) -> str:
+        """
+        Which folder is being read, said as shortly as it can be.
+
+        A project's own folder is 'the project folder' - saying its path over
+        four lines tells nobody anything - and a subfolder is named from the
+        project down, which is what one wants to see.
+        """
+        folder = self.session.project_dir
+        root = self.session.project.path if self.session.project else None
+        if root is None:
+            return folder.name or str(folder)
+        try:
+            inside = folder.relative_to(Path(root).expanduser().resolve())
+        except ValueError:
+            return str(folder)
+        return "the project folder" if str(inside) == "." else str(inside)
+
+    # ------------------------------------------------------------------ runs
+
+    def _refresh_runs(self) -> None:
+        """
+        What there is to work on: what has been read, and what is lying there.
+
+        Both in one list, because they are one thing to whoever is looking: a
+        run of this folder. The ones nothing has read yet say so, and reading
+        one is a double-click.
+        """
+        chosen = self.runs.currentItem()
+        wanted = chosen.text() if chosen else None
+
+        self.runs.clear()
+        for dataset in self.session.datasets.values():
+            item = QListWidgetItem(
+                f"{dataset.name}  [{dataset.structure}]  {dataset.software}"
+            )
+            item.setData(Qt.UserRole, ("dataset", dataset.name))
+            self.runs.addItem(item)
+
+        for index, candidate in self.session.unread():
+            item = QListWidgetItem(NOT_READ + candidate.describe())
+            item.setData(Qt.UserRole, ("found", index))
+            item.setForeground(Qt.gray)
+            self.runs.addItem(item)
+
+        for row in range(self.runs.count()):
+            if self.runs.item(row).text() == wanted:
+                self.runs.setCurrentRow(row)
+                break
+
+    def _chosen_run(self):
+        """(what it is, what it is) for the item chosen, or (None, None)."""
+        item = self.runs.currentItem()
+        if item is None:
+            return None, None
+        kind, which = item.data(Qt.UserRole)
+        if kind == "dataset":
+            return "dataset", self.session.datasets.get(which)
+        found = self.session.found
+        return "found", found[which] if which < len(found) else None
+
+    def _show_details(self, *_) -> None:
+        kind, thing = self._chosen_run()
+        if thing is None:
+            self.details.clear()
+        elif kind == "dataset":
+            self.details.setPlainText(thing.describe())
+        else:
+            self.details.setPlainText(
+                f"{thing.describe()}\n\nnot read yet: double-click to read it"
+            )
+
+    def _read_item(self, item) -> None:
+        """Read a run the folder holds, so that the panels can plot it."""
+        if item is not None:
+            self.runs.setCurrentItem(item)
+        kind, thing = self._chosen_run()
+        if thing is None or kind != "found":
+            return
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            dataset = self.session.load_found(thing)
+        except (LookupError, OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self, "Could not read this run",
+                error.args[0] if error.args else str(error),
+            )
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.session.message.emit(f"read {dataset.name}: {dataset.size()}")
+
+    def load_by_hand(self) -> None:
+        """Open the dialog that asks which file plays which role."""
+        self.by_hand().exec_()
+
+    def by_hand(self) -> LoadRunDialog:
+        """
+        The dialog that names files by role, made the first time it is asked
+        for and kept, so that what was typed in it is still there next time.
+        """
+        if self.dialog is None:
+            self.dialog = LoadRunDialog(self.session, self)
+        return self.dialog
+
+    def save_run(self) -> None:
+        """
+        Write the chosen run out, so it can be loaded without parsing again.
+
+        It goes to the folder's '.d2d' by default, which is where a project
+        keeps what it has already read; loading it back is the 'd2d' software
+        and the file itself, which is what the folder then offers on its own.
+        """
+        kind, dataset = self._chosen_run()
+        if kind != "dataset" or dataset is None:
+            QMessageBox.information(
+                self, "Nothing to save", "Read a run first."
+            )
+            return
+
+        start = self.session.project_dir / ".d2d" / f"{dataset.name}{SUFFIX}"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save this run", str(start), f"d2d data (*{SUFFIX})"
+        )
+        if not path:
+            return
+
+        try:
+            written = save_run(dataset.data, path)
+        except (OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self, "Could not save this run",
+                error.args[0] if error.args else str(error),
+            )
+            return
+
+        size = written.stat().st_size / 1e6
+        self.session.message.emit(f"saved → {written} ({size:.1f} MB)")
+        self.session.look()
+
+    def forget_run(self) -> None:
+        kind, dataset = self._chosen_run()
+        if kind == "dataset" and dataset is not None:
+            self.session.remove(dataset.name)
+            self.session.message.emit(f"forgot {dataset.name}")
+
+
+# -------------------------------------------------------------------- right
+
+
+class SourceRow(QWidget):
+    """
+    Which run this analysis works on: one menu per run it asks for.
+
+    A menu offers the runs already read and, after them, what the folder holds
+    and nothing has read yet - so that pointing at a folder and pressing Run
+    is enough, and reading happens when it is actually needed.
+    """
+
+    def __init__(self, session: Session, analysis, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self.analysis = analysis
+        self.combos: list[QComboBox] = []
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for slot in analysis.structures:
+            combo = QComboBox()
+            combo.setToolTip(f"the {slot_name(slot)} to work on")
+            # a run is named after its files, which are long: the menu must
+            # not grow to fit the longest of them, or four panels do not fit
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
+            combo.setMinimumContentsLength(10)
+            if len(analysis.structures) > 1:
+                label = slot_name(slot)
+                optional = label in analysis.optional
+                caption = QLabel(label + (" (opt.)" if optional else ""))
+                caption.setStyleSheet("color:#555")
+                if optional:
+                    caption.setToolTip("this analysis can do without it")
+                layout.addWidget(caption)
+            layout.addWidget(combo, 1)
+            self.combos.append(combo)
+
+    def refresh(self) -> None:
+        """Offer the runs of the right kind, keeping what is chosen."""
+        unread = self.session.unread()
+        for slot, combo in zip(self.analysis.structures, self.combos):
+            wanted = self._still_wanted(combo.currentData())
+            optional = slot_name(slot) in self.analysis.optional
+
+            combo.blockSignals(True)
+            combo.clear()
+            if optional:
+                combo.addItem(NOTHING, None)
+            for dataset in self.session.of_structure(takes(slot)):
+                combo.addItem(dataset.name, ("dataset", dataset.name))
+            for index, candidate in unread:
+                if candidate.structure in takes(slot) and candidate.complete:
+                    combo.addItem(NOT_READ + candidate.describe(),
+                                  ("found", index))
+
+            found = combo.findData(wanted)
+            combo.setCurrentIndex(found if found >= 0 else 0)
+            combo.blockSignals(False)
+
+    def _still_wanted(self, chosen):
+        """
+        What was chosen, as it is now called.
+
+        Something the folder held and nothing had read is, once it has been
+        read, the run it was read into - and choosing it, running, and finding
+        the menu on something else would be no good.
+        """
+        if not chosen or chosen[0] != "found":
+            return chosen
+        found = self.session.found
+        if chosen[1] >= len(found):
+            return chosen
+        dataset = self.session.read_as(found[chosen[1]])
+        return ("dataset", dataset.name) if dataset is not None else chosen
+
+    def loaded(self, which: int = 0):
+        """The run chosen in one menu, but only if it has been read."""
+        if which >= len(self.combos):
+            return None
+        chosen = self.combos[which].currentData()
+        if not chosen or chosen[0] != "dataset":
+            return None
+        return self.session.datasets.get(chosen[1])
+
+    def runs(self) -> dict:
+        """
+        Every run this analysis needs, read if it has not been read yet.
+
+        Keyed by the core data structure each one turned out to be, which is
+        what an analysis taking either a structure or a trajectory looks at.
+        """
+        found = {}
+        for slot, combo in zip(self.analysis.structures, self.combos):
+            chosen = combo.currentData()
+            if not chosen:
+                if slot_name(slot) not in self.analysis.optional:
+                    raise LookupError(
+                        f"choose a {slot_name(slot)} for this analysis"
+                    )
+                continue
+            if chosen[0] == "dataset":
+                dataset = self.session.datasets.get(chosen[1])
+            else:
+                dataset = self.session.load_found(self.session.found[chosen[1]])
+            if dataset is not None:
+                found[dataset.structure] = dataset
+        return found
+
+
+class AnalysisPanel(QGroupBox):
+    """One analysis: what to work on, what to do, and where to save it."""
+
+    def __init__(self, session: Session, index: int, parent=None):
+        super().__init__(f"Analysis {index + 1}", parent)
+        self.session = session
+        self.outcome = None
+
+        self.kind = QComboBox()
+        # it may be squeezed when four panels share the window, but never to
+        # the point of saying nothing
+        self.kind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
+        self.kind.setMinimumContentsLength(16)
+        for analysis in ANALYSES:
+            self.kind.addItem(analysis.label, analysis.key)
+        self.kind.currentIndexChanged.connect(self._on_kind_changed)
+
+        # one of each per analysis, kept alive so that switching analysis and
+        # back finds the same runs chosen and the same options set
+        self.sources = QStackedWidget()
+        self.processing = QStackedWidget()
+        self.plotting = QStackedWidget()
+        self._sources, self._processing, self._plotting = {}, {}, {}
+        for analysis in ANALYSES:
+            source = SourceRow(session, analysis)
+            self._sources[analysis.key] = source
+            self.sources.addWidget(source)
+            for stack, held, which in (
+                (self.processing, self._processing, analysis.processing),
+                (self.plotting, self._plotting, analysis.plotting),
+            ):
+                widget = (which or NoOptions)()
+                held[analysis.key] = widget
+                stack.addWidget(widget)
+
+        self.figure = Figure(figsize=(5, 3.5), tight_layout=True)
+        self.canvas = FigureCanvas(self.figure)
+        self.canvas.setMinimumHeight(120)
+        self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.toolbar = NavigationToolbar(self.canvas, self)
+        self.toolbar.setIconSize(QSize(18, 18))
+
+        # the two things an analysis can be drawn on; the analysis picks one
+        self.page = web.PageView(f"analysis{index + 1}")
+        self.page.setMinimumHeight(120)
+        self.page.message.connect(session.message)
+        self.view = QStackedWidget()
+        self.view.addWidget(self.canvas)
+        self.view.addWidget(self.page)
+
+        self.summary = QPlainTextEdit()
+        self.summary.setReadOnly(True)
+        self.summary.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.summary.setPlaceholderText("what the analysis found")
+        self.summary.setStyleSheet("font-family: monospace")
+        self.summary.hide()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
+        layout.addLayout(self._top_row())
+        layout.addWidget(self.sources)
+        layout.addWidget(self.processing)
+        layout.addWidget(self.plotting)
+        layout.addWidget(self._drawing(), 1)
+
+        session.datasets_changed.connect(self.refresh_sources)
+        self._on_kind_changed(self.kind.currentIndex())
+
+    # ------------------------------------------------------------------ ui
+
+    def _top_row(self) -> QHBoxLayout:
+        """What to do, and the buttons that do it and keep it."""
+        # the options fold away, for when four analyses share the window
+        self.fold = QToolButton()
+        self.fold.setText("Options")
+        self.fold.setCheckable(True)
+        self.fold.setChecked(True)
+        self.fold.setToolTip("show or hide the controls of this analysis")
+        self.fold.toggled.connect(self._show_options)
+
+        run = QPushButton("Run")
+        run.setToolTip("do this analysis on the run chosen")
+        run.clicked.connect(self.run)
+        clear = QPushButton("Clear")
+        clear.clicked.connect(self.clear)
+
+        row = QHBoxLayout()
+        row.addWidget(self.kind, 1)
+        row.addWidget(run)
+        row.addWidget(clear)
+        row.addWidget(self._save_button())
+        row.addWidget(self.fold)
+        return row
+
+    def _save_button(self) -> QToolButton:
+        """
+        Everything that keeps what was drawn, behind one button.
+
+        A menu rather than a row of buttons: four panels share the window, and
+        the width that a resolution box and three buttons would take is width
+        the picture does not get. What the analysis cannot produce is not on
+        the menu at all.
+        """
+        self.dpi = QSpinBox()
+        self.dpi.setRange(50, 1200)
+        self.dpi.setValue(300)
+        self.dpi.setMaximumWidth(80)
+        self.dpi.setToolTip("resolution of the saved file")
+
+        resolution = QWidget()
+        line = QHBoxLayout(resolution)
+        line.setContentsMargins(24, 2, 8, 2)
+        line.addWidget(QLabel("dpi"))
+        line.addWidget(self.dpi)
+
+        menu = QMenu(self)
+        self.save_picture = menu.addAction("Save the picture…", self.save)
+        self.dpi_row = QWidgetAction(menu)
+        self.dpi_row.setDefaultWidget(resolution)
+        menu.addAction(self.dpi_row)
+
+        self.browser = menu.addAction("Open in a browser…",
+                                      self.open_in_browser)
+        self.browser.setToolTip(
+            "show this page in a browser, where it can be turned and zoomed "
+            "in a window of its own"
+        )
+
+        menu.addSeparator()
+        self.save_frames = menu.addAction("Save the structures…",
+                                          self._save_frames)
+        self.save_frames.setToolTip(
+            "write what this analysis produced: one file per frame, named "
+            "after the frame it came from"
+        )
+        self.one_file = menu.addAction("… all in one file")
+        self.one_file.setCheckable(True)
+        self.one_file.setToolTip(
+            "put every structure in a single file instead of one file each"
+        )
+
+        button = QToolButton()
+        button.setText("Save…")
+        button.setPopupMode(QToolButton.InstantPopup)
+        button.setMenu(menu)
+        return button
+
+    def _drawing(self) -> QWidget:
+        drawn = QWidget()
+        column = QVBoxLayout(drawn)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        column.addWidget(self.view, 1)
+        column.addWidget(self.toolbar)
+
+        self.summary.setMinimumWidth(150)
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.addWidget(drawn)
+        self.split.addWidget(self.summary)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 1)
+        return self.split
+
+    # ---------------------------------------------------------------- state
+
+    @property
+    def analysis(self):
+        key = self.kind.currentData()
+        return next(one for one in ANALYSES if one.key == key)
+
+    @property
+    def source(self) -> SourceRow:
+        return self._sources[self.analysis.key]
+
+    def current_dataset(self):
+        """The main run, when it has been read; nothing is parsed to say so."""
+        return self.source.loaded(0)
+
+    def refresh_sources(self) -> None:
+        for source in self._sources.values():
+            source.refresh()
+        self.refresh_options()
+
+    def refresh_options(self) -> None:
+        dataset = self.current_dataset()
+        for stack in (self.processing, self.plotting):
+            stack.currentWidget().refresh(dataset)
+
+    def _show_options(self, shown: bool) -> None:
+        self.processing.setVisible(shown and self.analysis.processing is not None)
+        self.plotting.setVisible(shown and self.analysis.plotting is not None)
+
+    def _on_kind_changed(self, _index: int) -> None:
+        """Show the controls of this analysis, and what it draws on."""
+        analysis = self.analysis
+        self.sources.setCurrentWidget(self._sources[analysis.key])
+        self.processing.setCurrentWidget(self._processing[analysis.key])
+        self.plotting.setCurrentWidget(self._plotting[analysis.key])
+        self._show_options(self.fold.isChecked())
+
+        page = analysis.canvas == "page"
+        self.view.setCurrentWidget(self.page if page else self.canvas)
+        self.toolbar.setVisible(not page)   # panning a figure, not a page
+        self.browser.setVisible(page)
+        self.dpi_row.setVisible(not page)
+        self.save_picture.setText(
+            "Save the page…" if page else "Save the picture…"
+        )
+        self.summary.setVisible(False)
+        for action in (self.one_file, self.save_frames):
+            action.setVisible(False)
+
+        self.refresh_sources()
+
+    # --------------------------------------------------------------- doing
+
+    def run(self) -> None:
+        """Do the analysis on what is on screen, and show what came of it."""
+        analysis = self.analysis
+        shown_here = True
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            # the runs first, and the controls after them: reading a run the
+            # folder held tells every panel, and the controls of this one fill
+            # themselves in from it - so what is asked for below is asked of a
+            # menu that knows what the run holds
+            runs = self.source.runs()
+            values = dict(self.processing.currentWidget().values())
+            values.update(self.plotting.currentWidget().values())
+            self.outcome = analysis.run(self.figure, runs, values)
+        except (KeyError, LookupError, OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self, "Could not do this",
+                error.args[0] if error.args else str(error),
+            )
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        # what was read for it is now among the runs, and the controls have
+        # not seen it yet
+        self.refresh_options()
+
+        if self.outcome.html is not None:
+            shown_here = self.page.show_html(self.outcome.html)
+        else:
+            self.canvas.draw_idle()
+
+        self.summary.setPlainText(self.outcome.summary)
+        self.summary.setVisible(bool(self.outcome.summary))
+        for action in (self.one_file, self.save_frames):
+            action.setVisible(self.outcome.save is not None)
+
+        name = ", ".join(dataset.name for dataset in runs.values())
+        if not shown_here:
+            # the panel says why; the plot itself is there, so show it where
+            # it can be seen rather than leave a note and nothing else
+            self.page.open_in_browser()
+            self.session.message.emit(
+                f"{self.title()}: {name} — opened in your browser"
+            )
+            return
+        self.session.message.emit(f"{self.title()}: {name}")
+
+    def clear(self) -> None:
+        self.figure.clear()
+        self.canvas.draw_idle()
+        self.page.clear()
+        self.summary.clear()
+        self.summary.hide()
+
+    def open_in_browser(self) -> None:
+        if not self.page.open_in_browser():
+            QMessageBox.information(
+                self, "Nothing to show", "Run the analysis first."
+            )
+
+    def save(self) -> None:
+        if self.analysis.canvas == "page":
+            self._save_page()
+        else:
+            self._save_figure()
+
+    def _save_figure(self) -> None:
+        if not self.figure.get_axes():
+            QMessageBox.information(
+                self, "Nothing to save", "Run the analysis first."
+            )
+            return
+
+        path, _ = self._where("plot.png", FORMATS)
+        if path is None:
+            return
+
+        try:
+            self.figure.savefig(path, dpi=self.dpi.value(), bbox_inches="tight")
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Could not save this", str(error))
+            return
+        self.session.message.emit(f"saved → {path}")
+
+    def _save_page(self) -> None:
+        """
+        Write the page out, or a picture of what it shows.
+
+        The page itself is the thing to keep: it can still be turned, zoomed
+        and hovered wherever it is opened. A '.png' is the view as it stands,
+        which the page has to be asked for, and which it answers in its own
+        time - `PageView` says so when it lands.
+        """
+        if self.page.html is None:
+            QMessageBox.information(
+                self, "Nothing to save", "Run the analysis first."
+            )
+            return
+
+        path, _ = self._where("view.html", PAGE_FORMATS)
+        if path is None:
+            return
+
+        if path.suffix.lower() == ".png":
+            if not self.page.save_png(path):
+                QMessageBox.information(
+                    self, "Nothing to draw a picture of",
+                    "This page is not shown in the window; open it in a "
+                    "browser and use its own 'png' button, or save it as a "
+                    "page.",
+                )
+            return                          # the page says when it is written
+
+        try:
+            path.write_text(self.page.html, encoding="utf-8")
+        except OSError as error:
+            QMessageBox.critical(self, "Could not save this", str(error))
+            return
+        self.session.message.emit(f"saved → {path}")
+
+    def _save_frames(self) -> None:
+        """Write out what the analysis made, as .xyz or .pdb."""
+        if self.outcome is None or self.outcome.save is None:
+            QMessageBox.information(
+                self, "Nothing to save",
+                "Run an analysis that produces structures first.",
+            )
+            return
+
+        start = self.session.project_dir / "snapshots"
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Save the structures (a name, not a file)", str(start),
+            ";;".join(FRAMES),
+        )
+        if not path:
+            return
+
+        try:
+            written = self.outcome.save(
+                Path(path), format=FRAMES.get(chosen, "xyz"),
+                one_file=self.one_file.isChecked(),
+            )
+        except (OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(self, "Could not save these", str(error))
+            return
+
+        self.session.message.emit(
+            f"saved {len(written)} file(s) → {written[0].parent}"
+            f" ({written[0].name}, …)" if len(written) > 1
+            else f"saved → {written[0]}"
+        )
+
+    def _where(self, default: str, formats: dict):
+        """Ask where to save, with the suffix filled in when none is typed."""
+        dataset = self.current_dataset()
+        name = f"{dataset.name}{Path(default).suffix}" if dataset else default
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Save the plot", str(self.session.project_dir / name),
+            ";;".join(formats),
+        )
+        if not path:
+            return None, None
+
+        path = Path(path)
+        if not path.suffix:
+            path = path.with_suffix(formats.get(chosen, next(iter(formats.values()))))
+        return path, chosen
+
+
+class AnalysisTab(QWidget):
+    """The projects on the left, and up to four analyses on the right."""
+
+    def __init__(self, session: Session, parent=None):
+        super().__init__(parent)
+        self.session = session
+
+        # all four exist from the start; the grid shows the first `count`
+        self.panels = [AnalysisPanel(session, i) for i in range(MAX_PANELS)]
+        self.count = 1
+
+        self.add = QPushButton("Add panel")
+        self.add.clicked.connect(lambda: self.set_count(self.count + 1))
+        self.remove = QPushButton("Remove panel")
+        self.remove.clicked.connect(lambda: self.set_count(self.count - 1))
+        self.status = QLabel()
+
+        bar = QHBoxLayout()
+        bar.addWidget(self.add)
+        bar.addWidget(self.remove)
+        bar.addWidget(self.status)
+        bar.addStretch(1)
+
+        self.grid = QGridLayout()
+        right = QWidget()
+        column = QVBoxLayout(right)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(bar)
+        column.addLayout(self.grid, 1)
+
+        self.projects = ProjectPanel(session)
+
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.addWidget(self.projects)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 4)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(splitter)
+
+        self._relayout()
+
+    def set_count(self, count: int) -> None:
+        count = max(1, min(MAX_PANELS, count))
+        if count != self.count:
+            self.count = count
+            self._relayout()
+
+    def _relayout(self) -> None:
+        """
+        Split the right-hand side between the panels shown.
+
+        Panels are taken out of the grid, never deleted: a panel put back is
+        the one that was there, plot and all.
+        """
+        while self.grid.count():
+            self.grid.takeAt(0)
+
+        for index, panel in enumerate(self.panels):
+            panel.setVisible(index < self.count)
+            # room is tight once the window is split in four, so the controls
+            # fold away; the button on each panel brings them back
+            panel.fold.setChecked(self.count <= 2)
+
+        for index in range(self.count):
+            row, column = divmod(index, 2)
+            span = 2 if (self.count == 1 or (self.count == 3 and index == 2)) else 1
+            self.grid.addWidget(self.panels[index], row, column, 1, span)
+
+        self.add.setEnabled(self.count < MAX_PANELS)
+        self.remove.setEnabled(self.count > 1)
+        self.status.setText(f"{self.count} of {MAX_PANELS} panels")

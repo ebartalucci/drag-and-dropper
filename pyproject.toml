@@ -13,10 +13,13 @@ dependencies = ["numpy>=1.24"]
 [project.optional-dependencies]
 viz    = ["matplotlib>=3.7"]
 viz-interactive = ["plotly>=5.20", "kaleido>=0.2.1"]
+# the 3D viewer needs nothing: it writes a page, and 3Dmol.js draws it
+# the window is optional: nothing in d2d imports Qt except d2d.gui
+# PyQtWebEngine is what shows a 3D view in the window rather than in a browser
+gui    = ["PyQt5>=5.15", "PyQtWebEngine>=5.15", "matplotlib>=3.7"]
 extra  = ["scipy>=1.11", "pandas>=2.0"]
 dev    = ["pytest", "ruff", "mypy"]
-all    = ["mychemlib[viz,viz-interactive,extra,dev]"]
+all    = ["d2d[viz,viz-interactive,gui,extra,dev]"]
 
-# this makes `d2d --version` work as a CLI command if you want it
 [project.scripts]
-mychemlib = "mychemlib.cli:main"
+d2d-gui = "d2d.gui:main"
