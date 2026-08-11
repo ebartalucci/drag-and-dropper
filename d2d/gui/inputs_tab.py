@@ -45,6 +45,8 @@ from ..inputs import derive
 from ..inputs.cp2k import AmbiguousPath, Input, InputError
 from .session import Session
 
+NOTHING = "(none)"      # the same 'no project' entry the Analysis tab offers
+
 # what a series over one thing usually varies, as a starting point in the box
 SERIES_EXAMPLES = [
     "MOTION/MD/TEMPERATURE = 300, 400, 500",
@@ -86,8 +88,13 @@ class InputsTab(QWidget):
         layout.addLayout(self._toolbar())
         layout.addWidget(splitter, 1)
 
+        # One Session for the whole window, so the project chosen here is the
+        # project the Lab deck and the Analysis tab are on, and either of them
+        # choosing another one is followed here.
+        session.projects_changed.connect(self._refresh_projects)
         session.project_changed.connect(lambda _folder: self._look())
-        self._look()
+
+        self._refresh_projects()
         self._refresh()
 
     # ------------------------------------------------------------------ ui
@@ -105,10 +112,18 @@ class InputsTab(QWidget):
         layout.addWidget(subtitle)
         return head
 
-    def _toolbar(self) -> QHBoxLayout:
+    def _toolbar(self) -> QVBoxLayout:
+        self.projects = QComboBox()
+        self.projects.setMinimumWidth(180)
+        self.projects.setToolTip(
+            "the project being worked on - the same one the Lab deck and the "
+            "Analysis tab are on"
+        )
+        self.projects.currentIndexChanged.connect(self._on_project_chosen)
+
         self.found = QComboBox()
-        self.found.setMinimumWidth(240)
-        self.found.setToolTip("the decks in the folder this project is on")
+        self.found.setMinimumWidth(260)
+        self.found.setToolTip("the decks in this project's folder")
         self.found.activated.connect(self._open_found)
 
         open_ = QPushButton("Open…")
@@ -120,12 +135,18 @@ class InputsTab(QWidget):
         self.label = _faint("no deck open")
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("In this folder"))
-        row.addWidget(self.found)
+        row.addWidget(QLabel("Project"))
+        row.addWidget(self.projects)
+        row.addWidget(QLabel("Deck"))
+        row.addWidget(self.found, 1)
         row.addWidget(open_)
         row.addWidget(new)
-        row.addWidget(self.label, 1)
-        return row
+
+        column = QVBoxLayout()
+        column.setSpacing(2)
+        column.addLayout(row)
+        column.addWidget(self.label)
+        return column
 
     def _left(self) -> QWidget:
         """What the deck says, and how to change it."""
@@ -238,18 +259,61 @@ class InputsTab(QWidget):
 
     # ------------------------------------------------------------- opening
 
+    def _refresh_projects(self) -> None:
+        """
+        Offer the projects there are, staying on the one in use.
+
+        Written the same way the Analysis tab writes it, and off the same
+        Session, so the two are never showing different projects.
+        """
+        wanted = self.session.project.id if self.session.project else None
+
+        self.projects.blockSignals(True)
+        self.projects.clear()
+        self.projects.addItem(NOTHING, None)
+        for project in self.session.projects:
+            label = project.name or "(unnamed)"
+            if project.path is None:
+                label += "  - no folder"
+            self.projects.addItem(label, project.id)
+        index = self.projects.findData(wanted)
+        self.projects.setCurrentIndex(max(index, 0))
+        self.projects.blockSignals(False)
+
+        self._look()
+
+    def _on_project_chosen(self, _index: int) -> None:
+        project = self.session.projects.get(self.projects.currentData())
+        if project is not None and project.path is None:
+            self.session.message.emit(
+                f"{project.name} has no folder yet: give it one on the Lab deck"
+            )
+        self.session.use(project)
+
     def _look(self) -> None:
-        """The decks in the folder the window is on."""
+        """
+        The decks in the folder the window is on, and just below it.
+
+        One folder per run is the usual way a project is laid out, so a scan
+        of the project folder alone would find nothing in most of them. Two
+        levels is enough for that and shallow enough to stay instant; a deck
+        further down is opened with 'Open…'.
+        """
         self.found.clear()
         folder = self.session.project_dir
+        decks = []
         try:
-            decks = sorted(p for p in folder.glob("*.inp") if p.is_file())
+            for pattern in ("*.inp", "*/*.inp", "*/*/*.inp"):
+                decks.extend(p for p in folder.glob(pattern) if p.is_file())
         except OSError:
-            decks = []
-        self.found.addItem(f"{len(decks)} in {folder.name}" if decks
-                           else "no .inp here", None)
+            pass
+
+        decks = sorted(set(decks))[:200]
+        self.found.addItem(
+            f"{len(decks)} under {folder.name}" if decks else "no .inp here",
+            None)
         for deck in decks:
-            self.found.addItem(deck.name, str(deck))
+            self.found.addItem(str(deck.relative_to(folder)), str(deck))
 
     def _open_found(self, index: int) -> None:
         path = self.found.itemData(index)
