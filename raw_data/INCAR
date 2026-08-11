@@ -1,0 +1,31 @@
+SYSTEM = RMBA_PBI4
+
+PREC = Normal
+ALGO = Fast
+LREAL = Auto
+
+NCORE = 18
+
+LSORBIT = .TRUE.
+MAGMOM = 564*0
+#SAXIS = 0 0 0
+LMAXMIX = 4 # up to which quantum number charge dens are passed through mix, set 4 for d elements
+
+ENCUT = 450
+EDIFF = 1E-6
+
+ISYM = -1
+
+ICHARG = 11
+
+ISMEAR = 0
+SIGMA  = 0.05
+
+NSW = 0
+IBRION = -1
+
+IVDW = 11
+
+LWAVE = .FALSE.
+LCHARG = .FALSE.
+

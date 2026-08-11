@@ -1,2 +1,6 @@
 temp/
 tests/vasp_bands/vasprun.xml
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

@@ -1,0 +1,85 @@
+ running    8 mpi-ranks, with   18 threads/rank, on    2 nodes
+ distrk:  each k-point on    8 cores,    1 groups
+ distr:  one band on    1 cores,    8 groups
+ OpenACC runtime initialized ...    8 GPUs detected
+ vasp.6.4.3 19Mar24 (build Aug 26 2024 11:46:03) complex                         
+ POSCAR found type information on POSCAR H C N I Pb
+ POSCAR found :  5 types and     188 ions
+ Reading from existing POTCAR
+ scaLAPACK will be used selectively (only on CPU)
+ Reading from existing POTCAR
+ LDA part: xc-table for (Slater+PW92), standard interpolation
+ found WAVECAR, reading the header
+  number of k-points has changed, file:    16 present:   480
+  trying to continue reading WAVECAR, but it might fail
+ WARNING: stress and forces are not correct
+ POSCAR, INCAR and KPOINTS ok, starting setup
+ FFT: planning ... GRIDC
+ FFT: planning ... GRID_SOFT
+ FFT: planning ... GRID
+ reading WAVECAR
+ the WAVECAR file was read successfully
+ reading imaginary part of occupancies ...
+ charge-density read from file: RMBA_PBI4                               
+ reading imaginary part of occupancies ...
+ magnetization density read from file 1
+ reading imaginary part of occupancies ...
+ magnetization density read from file 2
+ reading imaginary part of occupancies ...
+ magnetization density read from file 3
+ entering main loop
+       N       E                     dE             d eps       ncg     rms          rms(c)
+DAV:   1    -0.100198800996E+04   -0.10020E+04   -0.43668E+03832936   0.813E+01
+RMM:   2    -0.104711148771E+04   -0.45123E+02   -0.45123E+02986197   0.319E+01
+RMM:   3    -0.105496902470E+04   -0.78575E+01   -0.91673E+01******   0.183E+01
+RMM:   4    -0.105631765723E+04   -0.13486E+01   -0.16777E+01******   0.702E+00
+RMM:   5    -0.105647737141E+04   -0.15971E+00   -0.19498E+00******   0.227E+00
+RMM:   6    -0.105650154254E+04   -0.24171E-01   -0.32108E-01******   0.918E-01
+RMM:   7    -0.105650597902E+04   -0.44365E-02   -0.56031E-02******   0.360E-01
+RMM:   8    -0.105650691014E+04   -0.93113E-03   -0.11658E-02******   0.156E-01
+RMM:   9    -0.105650710543E+04   -0.19529E-03   -0.23133E-03******   0.655E-02
+RMM:  10    -0.105650714837E+04   -0.42937E-04   -0.51720E-04******   0.294E-02
+RMM:  11    -0.105650715798E+04   -0.96173E-05   -0.11446E-04******   0.133E-02
+RMM:  12    -0.105650716015E+04   -0.21656E-05   -0.26279E-05******   0.638E-03
+RMM:  13    -0.105650716064E+04   -0.49254E-06   -0.61625E-06864912   0.329E-03
+   1 F= -.10699499E+04 E0= -.10699499E+04  d E =-.576599E-17  mag=    -0.0000     0.0000     0.0000
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP
+Warning: ieee_invalid is signaling
+Warning: ieee_divide_by_zero is signaling
+Warning: ieee_underflow is signaling
+Warning: ieee_inexact is signaling
+FORTRAN STOP

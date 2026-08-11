@@ -12,9 +12,10 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 viz    = ["matplotlib>=3.7"]
+viz-interactive = ["plotly>=5.20", "kaleido>=0.2.1"]
 extra  = ["scipy>=1.11", "pandas>=2.0"]
 dev    = ["pytest", "ruff", "mypy"]
-all    = ["mychemlib[viz,extra,dev]"]
+all    = ["mychemlib[viz,viz-interactive,extra,dev]"]
 
 # this makes `d2d --version` work as a CLI command if you want it
 [project.scripts]

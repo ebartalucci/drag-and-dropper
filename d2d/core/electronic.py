@@ -2,7 +2,7 @@
 Core component: 
 Electronic
 
-Author: Ettore Bartalucci
+Author: Ettore Bartalucci, Evan Vasey
 Affiliation: EPFL Lausanne
 
 Description:

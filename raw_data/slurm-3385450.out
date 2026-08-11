@@ -1,0 +1,192 @@
+ running    8 mpi-ranks, with   18 threads/rank, on    2 nodes
+ distrk:  each k-point on    8 cores,    1 groups
+ distr:  one band on    1 cores,    8 groups
+ OpenACC runtime initialized ...    8 GPUs detected
+ vasp.6.4.3 19Mar24 (build Aug 26 2024 11:46:03) complex                         
+ POSCAR found type information on POSCAR H C N I Pb
+ POSCAR found :  5 types and     188 ions
+ Reading from existing POTCAR
+ scaLAPACK will be used selectively (only on CPU)
+ Reading from existing POTCAR
+ -----------------------------------------------------------------------------
+|                                                                             |
+|               ----> ADVICE to this user running VASP <----                  |
+|                                                                             |
+|     You have a (more or less) 'large supercell' and for larger cells it     |
+|     might be more efficient to use real-space projection operators.         |
+|     Therefore, try LREAL= Auto in the INCAR file.                           |
+|     Mind: For very accurate calculation, you might also keep the            |
+|     reciprocal projection scheme (i.e. LREAL=.FALSE.).                      |
+|                                                                             |
+ -----------------------------------------------------------------------------
+
+Out of memory allocating 151723520 bytes of device memory
+Failing in Thread:1
+total/free CUDA memory: 102005473280/0
+Present table dump for device[1]: NVIDIA Tesla GPU 0, compute capability 9.0, threadid=1
+Hint: specify 0x800 bit in NV_ACC_DEBUG for verbose info.
+host:0x260afc0 device:0x400379eed300 size:8 presentcount:0+1 line:-1 name:_setexm_struct_def_21
+host:0x2614940 device:0x400379eed400 size:28 presentcount:0+1 line:-1 name:_ml_ff_constant_21
+host:0x2615680 device:0x400379eed500 size:29622 presentcount:0+1 line:-1 name:_ml_ff_taglist_21
+host:0x2643500 device:0x4005dd1fbc00 size:32 presentcount:0+1 line:584 name:var%comm
+host:0x2643520 device:0x4005dd1fc200 size:32 presentcount:0+1 line:593 name:var%comm_kinter
+host:0x2643540 device:0x4005dd1fc400 size:32 presentcount:0+1 line:596 name:var%comm_kin
+host:0x2643560 device:0x4005dd1fbe00 size:32 presentcount:0+1 line:587 name:var%comm_inter
+host:0x2643580 device:0x4005dd1fc000 size:32 presentcount:0+3 line:590 name:var%comm_inb
+host:0x2647dc0 device:0x400379ef4900 size:8 presentcount:0+1 line:-1 name:_tutoracc_21
+host:0x26570c0 device:0x400379ef4d00 size:32 presentcount:0+1 line:-1 name:_mbj_21
+host:0x2661ac0 device:0x400379ef5000 size:8 presentcount:0+1 line:-1 name:_sym_prec_21
+host:0x2698340 device:0x400379ef5100 size:344 presentcount:0+1 line:-1 name:_tet_21
+host:0x26b2880 device:0x400379ef5300 size:392 presentcount:0+1 line:-1 name:_mymath_21
+host:0x28761a8 device:0x4005dcdfd800 size:4800 presentcount:0+1 line:555 name:var
+host:0x2877468 device:0x4005dd1fee00 size:1984 presentcount:0+1 line:376 name:var
+host:0x2888940 device:0x4005dcbff400 size:1472 presentcount:0+1 line:894 name:var
+host:0x28b0478 device:0x4005dcdfce00 size:2248 presentcount:0+1 line:683 name:var
+host:0x28b6578 device:0x4005dd1fc600 size:5696 presentcount:0+14 line:489 name:var
+host:0x2e8ee80 device:0x400379e02c00 size:960024 presentcount:0+1 line:-1 name:_setexm_struct_def_16
+host:0x2fd4880 device:0x400379ef4a00 size:580 presentcount:0+1 line:-1 name:_wpbe_16
+host:0x2fd5040 device:0x400379ef4e00 size:288 presentcount:0+1 line:-1 name:_mbj_16
+host:0x9fd86c0 device:0x400379ef5500 size:624 presentcount:0+1 line:-1 name:_mlr_optic_16
+host:0x2eb7eed0 device:0x4005dd1ff800 size:752 presentcount:0+1 line:378 name:var%ityp(:)
+host:0x3461da90 device:0x4005dd1ff600 size:20 presentcount:0+1 line:378 name:var%nityp(:)
+host:0x34827bc0 device:0x40059c3fb800 size:4512 presentcount:0+1 line:378 name:var%posion(:,:)
+host:0x3489d340 device:0x4005dd1f6000 size:20 presentcount:0+1 line:557 name:var%lmmax(:)
+host:0x3489da20 device:0x4005dd1f6200 size:756 presentcount:0+1 line:557 name:var%lmbase(:)
+host:0x3489dd40 device:0x4005dcdffc00 size:752 presentcount:0+1 line:557 name:var%npro_pos(:)
+host:0x3489e060 device:0x4005dd1f6800 size:752 presentcount:0+1 line:557 name:var%ityp(:)
+host:0x348a2f70 device:0x4005dd1f6600 size:20 presentcount:0+1 line:557 name:var%nityp(:)
+host:0x348a62f0 device:0x4005dd1fe000 size:600 presentcount:0+2 line:491 name:var%lpcty(:)
+host:0x348a9b50 device:0x4005dd1f6c00 size:20 presentcount:0+1 line:557 name:var%nt_global(:)
+host:0x348aef00 device:0x4005dd1f6e00 size:11520 presentcount:0+1 line:557 name:var%vkpt(:,:)
+host:0x348b1c30 device:0x4005dd1f9c00 size:3840 presentcount:0+1 line:557 name:var%wtkpt(:)
+host:0x349ccd10 device:0x4005dcbffe00 size:4 presentcount:0+1 line:896 name:var%nparam(:)
+host:0x349e79e0 device:0x4005dcbffa00 size:4 presentcount:0+1 line:896 name:var%kind(:)
+host:0x349e7af0 device:0x348ff6800 size:4 presentcount:0+1 line:896 name:var%id(:)
+host:0x349e7ea0 device:0x4005dcdfcc00 size:40 presentcount:0+1 line:896 name:var%name(:)
+host:0x349e8e00 device:0x348fffe00 size:4 presentcount:0+1 line:896 name:var%family(:)
+host:0x349e8e70 device:0x4005dcbffc00 size:4 presentcount:0+1 line:896 name:var%id_lda_table(:)
+host:0x349e8f10 device:0x4005dcdfc200 size:8 presentcount:0+1 line:896 name:var%coeff(:)
+host:0x349f1890 device:0x4005dcdfc400 size:1600 presentcount:0+1 line:896 name:var%param(:,:)
+host:0x34a02660 device:0x4005dd1fe600 size:192 presentcount:0+2 line:491 name:var%lpctx_(:)
+host:0x34b7bf60 device:0x4005dd1fde00 size:192 presentcount:0+2 line:491 name:var%lpctx(:)
+host:0x34b82e10 device:0x4005dd1ffc00 size:20 presentcount:0+1 line:378 name:var%lmmax(:)
+host:0x34b85640 device:0x4005dd1fe400 size:192 presentcount:0+2 line:491 name:var%lpctz(:)
+host:0x34b85f80 device:0x4005dd1fe800 size:600 presentcount:0+2 line:491 name:var%lpcty_(:)
+host:0x34b86200 device:0x4005dd1fec00 size:192 presentcount:0+2 line:491 name:var%lpctz_(:)
+host:0x34b90db0 device:0x40059c3fb400 size:756 presentcount:0+1 line:378 name:var%lmbase(:)
+host:0x34b910d0 device:0x40059c3fca00 size:1440 presentcount:0+1 line:378 name:var%cqfak(:,:)
+host:0x34b91b60 device:0x4005dd1fb400 size:1920 presentcount:0+1 line:557 name:var%at_gamma(:)
+host:0x34b92940 device:0x4005dd1fac00 size:1920 presentcount:0+1 line:557 name:var%luseinv(:)
+host:0x34b936f0 device:0x4005dd1f4800 size:1920 presentcount:0+1 line:557 name:var%nplwkp_tot(:)
+host:0x34b944a0 device:0x4005dd1f4000 size:1920 presentcount:0+1 line:557 name:var%ngvector_pos(:)
+host:0x34b95250 device:0x4005dcdff400 size:1920 presentcount:0+1 line:557 name:var%ngvector(:)
+host:0x34b96030 device:0x4005dcdfec00 size:1920 presentcount:0+1 line:557 name:var%nplwkp(:)
+host:0x34e3fd40 device:0x4005dd716200 size:28800 presentcount:0+2 line:452 name:var%i2(:)
+host:0x34e46df0 device:0x4005dd71d400 size:28800 presentcount:0+2 line:452 name:var%i3(:)
+host:0x34e4dea0 device:0x40059c3f4200 size:28800 presentcount:0+4 line:452 name:var%index(:,:)
+host:0x34e54f50 device:0x4005dd3f4000 size:28800 presentcount:0+4 line:452 name:var%i2(:)
+host:0x34e5c000 device:0x40059c3ed000 size:28800 presentcount:0+4 line:452 name:var%i3(:)
+host:0x34e630b0 device:0x4005dd1f5000 size:3840 presentcount:0+1 line:557 name:var%nb_totk(:,:)
+host:0x3723a5f0 device:0x402d13800000 size:5775360 presentcount:0+2 line:687 name:var%celtot(:,:,:)
+host:0x377c1ab0 device:0x402d13000000 size:2887680 presentcount:0+2 line:687 name:var%fertot(:,:,:)
+host:0x37a88180 device:0x402d13400000 size:2887680 presentcount:0+1 line:687 name:var%auxtot(:,:,:)
+host:0x40040a980860 device:0x402d13e00000 size:13824000 presentcount:0+1 line:557 name:var%pl_index(:,:)
+host:0x400448000650 device:0x402d15a00000 size:96844800 presentcount:0+1 line:557 name:var%nindpw(:,:)
+host:0x40044dc60a70 device:0x402d14c00000 size:13824000 presentcount:0+1 line:557 name:var%pl_col(:,:)
+host:0x40044e990e90 device:0x402c94e00000 size:96844800 presentcount:0+1 line:557 name:var%igx(:,:)
+host:0x4004545f10a0 device:0x402d20000000 size:96844800 presentcount:0+1 line:557 name:var%igy(:,:)
+host:0x40045a2512b0 device:0x402d25e00000 size:96844800 presentcount:0+1 line:557 name:var%igz(:,:)
+host:0x4005e0000c80 device:0x402d40000000 size:387379200 presentcount:0+1 line:557 name:var%datake(:,:,:)
+host:0x4006002316d0 device:0x402d60000000 size:17432064000 presentcount:0+1 line:378 name:var%qproj(:,:,:,:,:)
+host:0x400a195e4e80 device:0x401ba0000000 size:72827289600 presentcount:0+1 line:687 name:var%cptwfp(:,:,:,:)
+host:0x401b0e375090 device:0x402ca0000000 size:1928970240 presentcount:0+1 line:687 name:var%cproj(:,:,:,:)
+allocated block device:0x348ff6800 size:512 thread:1
+allocated block device:0x348fffe00 size:512 thread:1
+allocated block device:0x40059c3ed000 size:29184 thread:1
+allocated block device:0x40059c3f4200 size:29184 thread:1
+allocated block device:0x40059c3fb400 size:1024 thread:1
+allocated block device:0x40059c3fb800 size:4608 thread:1
+allocated block device:0x40059c3fca00 size:1536 thread:1
+allocated block device:0x4005dcbff400 size:1536 thread:1
+allocated block device:0x4005dcbffa00 size:512 thread:1
+allocated block device:0x4005dcbffc00 size:512 thread:1
+allocated block device:0x4005dcbffe00 size:512 thread:1
+allocated block device:0x4005dcdfc200 size:512 thread:1
+allocated block device:0x4005dcdfc400 size:2048 thread:1
+allocated block device:0x4005dcdfcc00 size:512 thread:1
+allocated block device:0x4005dcdfce00 size:2560 thread:1
+allocated block device:0x4005dcdfd800 size:5120 thread:1
+allocated block device:0x4005dcdfec00 size:2048 thread:1
+allocated block device:0x4005dcdff400 size:2048 thread:1
+allocated block device:0x4005dcdffc00 size:1024 thread:1
+allocated block device:0x4005dd1f4000 size:2048 thread:1
+allocated block device:0x4005dd1f4800 size:2048 thread:1
+allocated block device:0x4005dd1f5000 size:4096 thread:1
+allocated block device:0x4005dd1f6000 size:512 thread:1
+allocated block device:0x4005dd1f6200 size:1024 thread:1
+allocated block device:0x4005dd1f6600 size:512 thread:1
+allocated block device:0x4005dd1f6800 size:1024 thread:1
+allocated block device:0x4005dd1f6c00 size:512 thread:1
+allocated block device:0x4005dd1f6e00 size:11776 thread:1
+allocated block device:0x4005dd1f9c00 size:4096 thread:1
+allocated block device:0x4005dd1fac00 size:2048 thread:1
+allocated block device:0x4005dd1fb400 size:2048 thread:1
+allocated block device:0x4005dd1fbc00 size:512 thread:1
+allocated block device:0x4005dd1fbe00 size:512 thread:1
+allocated block device:0x4005dd1fc000 size:512 thread:1
+allocated block device:0x4005dd1fc200 size:512 thread:1
+allocated block device:0x4005dd1fc400 size:512 thread:1
+allocated block device:0x4005dd1fc600 size:6144 thread:1
+allocated block device:0x4005dd1fde00 size:512 thread:1
+allocated block device:0x4005dd1fe000 size:1024 thread:1
+allocated block device:0x4005dd1fe400 size:512 thread:1
+allocated block device:0x4005dd1fe600 size:512 thread:1
+allocated block device:0x4005dd1fe800 size:1024 thread:1
+allocated block device:0x4005dd1fec00 size:512 thread:1
+allocated block device:0x4005dd1fee00 size:2048 thread:1
+allocated block device:0x4005dd1ff600 size:512 thread:1
+allocated block device:0x4005dd1ff800 size:1024 thread:1
+allocated block device:0x4005dd1ffc00 size:512 thread:1
+allocated block device:0x4005dd3f4000 size:29184 thread:1
+allocated block device:0x4005dd716200 size:29184 thread:1
+allocated block device:0x4005dd71d400 size:29184 thread:1
+allocated block device:0x401ba0000000 size:72827289600 thread:1
+allocated block device:0x402c94e00000 size:96844800 thread:1
+allocated block device:0x402ca0000000 size:1928970240 thread:1
+allocated block device:0x402d13000000 size:2887680 thread:1
+allocated block device:0x402d13400000 size:2887680 thread:1
+allocated block device:0x402d13800000 size:5775360 thread:1
+allocated block device:0x402d13e00000 size:13824000 thread:1
+allocated block device:0x402d14c00000 size:13824000 thread:1
+allocated block device:0x402d15a00000 size:96844800 thread:1
+allocated block device:0x402d20000000 size:96844800 thread:1
+allocated block device:0x402d25e00000 size:96844800 thread:1
+allocated block device:0x402d40000000 size:387379200 thread:1
+allocated block device:0x402d60000000 size:17432064000 thread:1
+Accelerator Fatal Error: call to cuMemAlloc returned error 2 (CUDA_ERROR_OUT_OF_MEMORY): Out of memory
+ File: /tmp/jenkssl/spack-stage/spack-stage-vasp-6.4.3-oil4byhuqmppj322uq2enna7sb5itdmm/spack-build-oil4byh/src/CMakeFiles/vasp_ncl.dir/openacc.F-pp.f
+ Function: copyin_nonl_struct:371
+ Line: 378
+
+ LDA part: xc-table for (Slater+PW92), standard interpolation
+ found WAVECAR, reading the header
+  number of k-points has changed, file:    16 present:   480
+  trying to continue reading WAVECAR, but it might fail
+ WARNING: stress and forces are not correct
+ POSCAR, INCAR and KPOINTS ok, starting setup
+ FFT: planning ... GRIDC
+ FFT: planning ... GRID_SOFT
+ FFT: planning ... GRID
+ reading WAVECAR
+ the WAVECAR file was read successfully
+ reading imaginary part of occupancies ...
+ charge-density read from file: RMBA_PBI4                               
+ reading imaginary part of occupancies ...
+ magnetization density read from file 1
+ reading imaginary part of occupancies ...
+ magnetization density read from file 2
+ reading imaginary part of occupancies ...
+ magnetization density read from file 3
+srun: Job step aborted: Waiting up to 32 seconds for job step to finish.
+[2026-05-09T18:07:26.249] error: *** STEP 3385450.0 ON nid005965 CANCELLED AT 2026-05-09T18:07:26 DUE to SIGNAL Terminated ***
+[2026-05-09T18:07:26.249] error: *** JOB 3385450 ON nid005965 CANCELLED AT 2026-05-09T18:07:26 DUE to SIGNAL Terminated ***
