@@ -20,14 +20,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QDir, Qt
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFileSystemModel,
     QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -37,6 +39,7 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QTreeView,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +49,10 @@ from ..inputs.cp2k import AmbiguousPath, Input, InputError
 from .session import Session
 
 NOTHING = "(none)"      # the same 'no project' entry the Analysis tab offers
+
+# what the tree shows unless it is asked for everything: the files a deck is
+# made of, plus the .restart CP2K writes, which is a deck in its own right
+DECKS = ["*.inp", "*.inc", "*.restart"]
 
 # what a series over one thing usually varies, as a starting point in the box
 SERIES_EXAMPLES = [
@@ -113,20 +120,8 @@ class InputsTab(QWidget):
         return head
 
     def _toolbar(self) -> QVBoxLayout:
-        self.projects = QComboBox()
-        self.projects.setMinimumWidth(180)
-        self.projects.setToolTip(
-            "the project being worked on - the same one the Lab deck and the "
-            "Analysis tab are on"
-        )
-        self.projects.currentIndexChanged.connect(self._on_project_chosen)
-
-        self.found = QComboBox()
-        self.found.setMinimumWidth(260)
-        self.found.setToolTip("the decks in this project's folder")
-        self.found.activated.connect(self._open_found)
-
         open_ = QPushButton("Open…")
+        open_.setToolTip("a deck from anywhere, inside a project or not")
         open_.clicked.connect(self.open_deck)
         new = QPushButton("New deck")
         new.setToolTip("an empty &GLOBAL and &FORCE_EVAL to build on")
@@ -135,20 +130,76 @@ class InputsTab(QWidget):
         self.label = _faint("no deck open")
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("Project"))
-        row.addWidget(self.projects)
-        row.addWidget(QLabel("Deck"))
-        row.addWidget(self.found, 1)
+        row.addWidget(self.label, 1)
         row.addWidget(open_)
         row.addWidget(new)
 
         column = QVBoxLayout()
         column.setSpacing(2)
         column.addLayout(row)
-        column.addWidget(self.label)
         return column
 
+    def _browser(self) -> QGroupBox:
+        """
+        The project, and its folders to open a deck out of.
+
+        The same picker and the same tree the Analysis tab puts on its left,
+        so the two halves of the window are browsed the same way. The tree
+        shows files as well as folders, because here a file is the thing
+        being reached for: click one and it opens.
+        """
+        box = QGroupBox("Projects")
+
+        self.projects = QComboBox()
+        self.projects.setToolTip(
+            "the project being worked on - the same one the Lab deck and the "
+            "Analysis tab are on"
+        )
+        self.projects.currentIndexChanged.connect(self._on_project_chosen)
+
+        self.model = QFileSystemModel()
+        self.model.setFilter(QDir.AllDirs | QDir.Files | QDir.NoDotAndDotDot)
+        self.model.setNameFilters(DECKS)
+        self.model.setNameFilterDisables(False)   # hide them, do not grey them
+
+        self.tree = QTreeView()
+        self.tree.setModel(self.model)
+        for column in (1, 2, 3):
+            self.tree.hideColumn(column)
+        self.tree.setHeaderHidden(True)
+        self.tree.setMinimumHeight(140)
+        self.tree.setToolTip(
+            "the project's folders; click a deck to open it"
+        )
+        self.tree.clicked.connect(self._on_tree_clicked)
+
+        self.everything = QCheckBox("every file")
+        self.everything.setToolTip(
+            "show what is not an input as well - the outputs, the structures, "
+            "whatever else a run folder holds"
+        )
+        self.everything.stateChanged.connect(self._on_filter_changed)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.everything)
+        bottom.addStretch(1)
+
+        layout = QVBoxLayout(box)
+        layout.addWidget(self.projects)
+        layout.addWidget(self.tree, 1)
+        layout.addLayout(bottom)
+        return box
+
     def _left(self) -> QWidget:
+        """Where the decks are, above what the open one says."""
+        column = QSplitter(Qt.Vertical)
+        column.addWidget(self._browser())
+        column.addWidget(self._deck_panel())
+        column.setStretchFactor(0, 2)
+        column.setStretchFactor(1, 3)
+        return column
+
+    def _deck_panel(self) -> QWidget:
         """What the deck says, and how to change it."""
         self.summary = _faint("Open a deck to see what it holds.")
 
@@ -157,6 +208,7 @@ class InputsTab(QWidget):
         self.files.setToolTip("the deck and the files it includes")
 
         self.variables = QListWidget()
+        self.variables.setMinimumHeight(110)
         self.variables.setSelectionMode(QAbstractItemView.SingleSelection)
         self.variables.itemDoubleClicked.connect(self._edit_variable)
         self.variables.setToolTip(
@@ -292,33 +344,24 @@ class InputsTab(QWidget):
 
     def _look(self) -> None:
         """
-        The decks in the folder the window is on, and just below it.
+        Root the tree at the project in use.
 
-        One folder per run is the usual way a project is laid out, so a scan
-        of the project folder alone would find nothing in most of them. Two
-        levels is enough for that and shallow enough to stay instant; a deck
-        further down is opened with 'Open…'.
+        Nothing is listed by us: the model reads the folder as it is opened,
+        so a run folder written a minute ago is there without a refresh, and
+        a project with thousands of runs costs nothing until it is expanded.
         """
-        self.found.clear()
         folder = self.session.project_dir
-        decks = []
-        try:
-            for pattern in ("*.inp", "*/*.inp", "*/*/*.inp"):
-                decks.extend(p for p in folder.glob(pattern) if p.is_file())
-        except OSError:
-            pass
+        self.model.setRootPath(str(folder))
+        self.tree.setRootIndex(self.model.index(str(folder)))
 
-        decks = sorted(set(decks))[:200]
-        self.found.addItem(
-            f"{len(decks)} under {folder.name}" if decks else "no .inp here",
-            None)
-        for deck in decks:
-            self.found.addItem(str(deck.relative_to(folder)), str(deck))
+    def _on_tree_clicked(self, index) -> None:
+        """A file in the tree is a deck to open; a folder is one to look in."""
+        path = Path(self.model.filePath(index))
+        if path.is_file():
+            self.load(path)
 
-    def _open_found(self, index: int) -> None:
-        path = self.found.itemData(index)
-        if path:
-            self.load(Path(path))
+    def _on_filter_changed(self, _state) -> None:
+        self.model.setNameFilters([] if self.everything.isChecked() else DECKS)
 
     def open_deck(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
