@@ -27,11 +27,11 @@ from .base_workflow import (
     run_workflow,
 )
 from .convergence import check_convergence
-from .detect import Candidate, detect, detect_one
+from .detect import Candidate, detect, detect_one, role_files
 from .snapshots import average_volume_snapshots
 
 __all__ = [
     "run_workflow", "available", "WORKFLOWS", "Workflow", "Result", "read_runs",
     "check_convergence", "average_volume_snapshots",
-    "detect", "detect_one", "Candidate",
+    "detect", "detect_one", "role_files", "Candidate",
 ]

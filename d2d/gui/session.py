@@ -206,6 +206,10 @@ class Session(QObject):
 
         Whatever `parse` raises is left to raise: the tab that asked for the
         load is the one that knows how to show the mistake.
+
+        A name read again is read again from wherever it is read from now: the
+        files it used to be read from stop meaning it, so that the way of
+        reading the folder that was corrected is offered again as itself.
         """
         data = parse(software, structure, files, **options)
         dataset = Dataset(
@@ -217,6 +221,8 @@ class Session(QObject):
             options=dict(options),
         )
         self.datasets[name] = dataset
+        self._read = {key: kept for key, kept in self._read.items()
+                      if kept != name}
         self._read[_key(software, structure, dataset.files)] = name
         self.datasets_changed.emit()
         return dataset

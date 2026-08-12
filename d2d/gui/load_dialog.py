@@ -4,9 +4,16 @@ Naming the files of a run yourself.
 The folder in use is looked at and what it holds is offered without being
 asked for, which is right nearly always and wrong exactly when it matters: a
 code the guessing does not know, files named after the machine that made them,
-two runs in one folder. This is the way out of that, and it asks what the
-parsing layer asks - which code, which core data structure, and which file
-plays which role - because that layer never guesses either.
+two runs in one folder, five '.pdb' of which the newest is not the one meant.
+This is the way out of that, and it asks what the parsing layer asks - which
+code, which core data structure, and which file plays which role - because
+that layer never guesses either.
+
+Two ways in. Empty, for a run the folder does not give away at all; and filled
+in from a run that is already there (`prefill`), which is the guessing put in
+front of you to be corrected - one field to change rather than a form to fill
+in again. Each field also offers the files the guessing chose between, so the
+'.pdb' that was wanted is a menu away.
 
 The dialog is built once and kept by the panel that opens it, so a role filled
 in and a code chosen are still there the next time it is opened.
@@ -33,6 +40,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ..parsers import available, file_roles
+from ..workflows import role_files
 from .session import Session
 from .widgets import PathRow
 
@@ -55,6 +63,9 @@ class LoadRunDialog(QDialog):
         self._remembered: dict[tuple[str, str, str], str] = {}
         # the data structure last chosen for a code, same idea
         self._chosen: dict[str, str] = {}
+        # the run being read again under its own name, when that is what this
+        # is; None when what comes out of it is a run of its own
+        self._replacing: str | None = None
         self.loaded = None
 
         self.software = QComboBox()
@@ -92,7 +103,8 @@ class LoadRunDialog(QDialog):
         form.addRow("Name", self.name)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Load run")
+        self.ok = buttons.button(QDialogButtonBox.Ok)
+        self.ok.setText("Load run")
         buttons.accepted.connect(self.load)
         buttons.rejected.connect(self.reject)
 
@@ -210,6 +222,15 @@ class LoadRunDialog(QDialog):
             )
             row.set_start_dir(self.session.project_dir)
             row.setText(self._remembered.get((code, structure, role), ""))
+            # the files the folder offers for this role, which is what the
+            # guessing chose between: a run writing five '.pdb' is read as the
+            # newest of them, and the other four are here
+            row.offer(
+                lambda code=code, structure=structure, role=role: role_files(
+                    self.session.project_dir, code, structure, role
+                ),
+                empty=f"(nothing here looks like a {role!r} file)",
+            )
             self.roles_layout.addWidget(row)
             self._role_rows[role] = row
         self._built = (code, structure)
@@ -220,6 +241,61 @@ class LoadRunDialog(QDialog):
                 role if required else f"{role} (optional)"
                 for role, required in roles.items()
             )
+        )
+
+    # ------------------------------------------------------- filled in or not
+
+    def prefill(self, software: str, structure: str, files: dict,
+                *, name: str = "", replacing: str | None = None,
+                options: dict | None = None) -> None:
+        """
+        Show a run that already exists, to be corrected.
+
+        What the folder was guessed to hold, or what a run was read from, put
+        back in the fields it came from, so that the one file that is wrong is
+        the one thing to change. `replacing` is the run this is read again as:
+        it keeps its name, and whatever panel was on it stays on it.
+        """
+        code = software.strip().lower()
+        if self.software.findText(code) < 0:
+            return                          # a code this window cannot parse
+
+        self.software.blockSignals(True)
+        self.software.setCurrentText(code)
+        self.software.blockSignals(False)
+        self.session.software = code
+
+        self._fill_structures(code)
+        if self.structure.findText(structure) >= 0:
+            self.structure.blockSignals(True)
+            self.structure.setCurrentText(structure)
+            self.structure.blockSignals(False)
+            self._chosen[code] = structure
+
+        self._rebuild_roles()
+        for role, row in self._role_rows.items():
+            row.setText(str(files.get(role, "")) if files.get(role) else "")
+        self._remember()
+
+        self.name.setText(name)
+        self.convert.setChecked(bool((options or {}).get("convert_units", True)))
+        self._editing(replacing)
+
+    def start_fresh(self) -> None:
+        """A run of its own, rather than a change to one already there."""
+        self._editing(None)
+
+    def _editing(self, name: str | None) -> None:
+        """Say, on the dialog itself, which of the two things it is doing."""
+        self._replacing = name
+        self.setWindowTitle(
+            f"Change the files of {name}" if name else "Load a run"
+        )
+        self.ok.setText("Read again" if name else "Load run")
+        self.name.setToolTip(
+            "the run is read again under this name, and keeps its place in "
+            "the panels; change it to get a run of its own"
+            if name else "what to call this run"
         )
 
     def _remember(self) -> None:
@@ -261,7 +337,10 @@ class LoadRunDialog(QDialog):
         if not name:
             first = next(iter(files.values()), "")
             name = Path(first).stem if first else structure
-        name = self.session.unique_name(name)
+        # a run read again keeps its name, and so keeps its place in the
+        # panels; anything else is a run of its own and is not written over
+        if name != self._replacing:
+            name = self.session.unique_name(name)
 
         try:
             self.loaded = self.session.load(
@@ -275,6 +354,10 @@ class LoadRunDialog(QDialog):
             )
             return
 
+        again = name == self._replacing
         self.name.clear()
-        self.session.message.emit(f"loaded {name}: {self.loaded.size()}")
+        self.start_fresh()          # kept and opened again: a run of its own
+        self.session.message.emit(
+            f"{'read again' if again else 'loaded'} {name}: {self.loaded.size()}"
+        )
         self.accept()

@@ -9,6 +9,8 @@ the guessing lives, on its own, so that everything below it stays exact::
     detect(folder)                       everything that could be read here
     detect(folder, "thermodynamics")     only what a convergence check needs
     detect_one(folder, "thermodynamics") the best of them, or an error
+    role_files(folder, "cp2k", "atomic_orbitals", "topology")
+                                         the files a role was chosen from
 
 Nothing here knows about any code. Each parser says what its own files are
 called, in a `FILES` table next to the reader that takes them (see
@@ -114,6 +116,31 @@ def detect(folder, structure: str | None = None, *,
             found.append(candidate)
 
     return sorted(found, key=lambda c: _rank(c, saved_first), reverse=True)
+
+
+def role_files(folder, software: str, structure: str, role: str) -> list[Path]:
+    """
+    Every file of this folder that could play one role of one parser.
+
+    What `detect` chose between, and did not say: a role is filled by the most
+    recently written file its patterns match, and a run that wrote five '.pdb'
+    is exactly where that guess goes wrong. Whoever offers a way of changing
+    the guess asks this, and the answer comes newest first - the order the
+    guessing itself prefers them in, so the one it picked is the first.
+    """
+    folder = Path(folder).expanduser()
+    if not folder.is_dir():
+        return []
+
+    patterns = file_patterns(software, structure).get(role)
+    if not patterns:
+        return []
+    if isinstance(patterns, str):
+        patterns = (patterns,)
+
+    matching = [(when, str(path)) for name, path, when in _entries(folder)
+                if any(_fits(name, pattern) for pattern in patterns)]
+    return [Path(path) for _, path in sorted(matching, reverse=True)]
 
 
 def detect_one(folder, structure: str | None = None, **options) -> Candidate:

@@ -21,7 +21,13 @@ from d2d.analysers.convergence import (
     statistical_inefficiency,
 )
 from d2d.core.thermodynamics import Thermodynamics
-from d2d.workflows import available, detect, detect_one, run_workflow
+from d2d.workflows import (
+    available,
+    detect,
+    detect_one,
+    role_files,
+    run_workflow,
+)
 
 DATA = Path(__file__).parent / "data"
 
@@ -121,6 +127,36 @@ def test_the_newest_file_is_the_one_taken(tmp_path):
     os.utime(old, (time.time() - 3600, time.time() - 3600))
 
     assert detect_one(folder, "thermodynamics").files["ener"].name == "new-1.ener"
+
+
+def test_the_files_a_role_was_chosen_from_are_all_offered(tmp_path):
+    """
+    The guess is one of several files; the others are what corrects it.
+
+    A cp2k run writing more than one '.pdb' is read as the newest of them,
+    which is a guess and sometimes the wrong one - so whoever offers a way of
+    changing it has to be able to ask what else was there.
+    """
+    import os
+    import time
+
+    folder = folder_with(tmp_path, "wanted.pdb", "written-last.pdb", "notes.txt")
+    old = folder / "wanted.pdb"
+    os.utime(old, (time.time() - 3600, time.time() - 3600))
+
+    offered = role_files(folder, "cp2k", "atomic_orbitals", "topology")
+
+    # newest first: the first is the one the guessing takes, the rest are the
+    # answer to 'no, that one'
+    assert [path.name for path in offered] == ["written-last.pdb", "wanted.pdb"]
+
+
+def test_a_role_no_file_here_could_play_offers_nothing(tmp_path):
+    folder = folder_with(tmp_path, "notes.txt")
+
+    assert role_files(folder, "cp2k", "thermodynamics", "ener") == []
+    assert role_files(folder, "cp2k", "thermodynamics", "no-such-role") == []
+    assert role_files(tmp_path / "nowhere", "cp2k", "thermodynamics", "ener") == []
 
 
 def test_a_saved_run_is_offered_first_and_can_be_refused(tmp_path):

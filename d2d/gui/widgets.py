@@ -12,8 +12,10 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -71,11 +73,11 @@ class PathRow(QWidget):
         button = QPushButton("Browse…")
         button.clicked.connect(self.browse)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.label)
-        layout.addWidget(self.edit, 1)
-        layout.addWidget(button)
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.addWidget(self.label)
+        self.row.addWidget(self.edit, 1)
+        self.row.addWidget(button)
 
     def browse(self) -> None:
         start = self.text() or str(self._start_dir)
@@ -84,8 +86,44 @@ class PathRow(QWidget):
         else:
             chosen, _ = QFileDialog.getOpenFileName(self, "Choose a file", start)
         if chosen:
-            self.edit.setText(chosen)
-            self.picked.emit(chosen)
+            self.pick(chosen)
+
+    def offer(self, choices, empty: str = "(nothing here fits)") -> None:
+        """
+        Put a '▾' of paths worth having next to the field.
+
+        `choices` is a function returning them, and it is called when the menu
+        is opened rather than now: the row is built once and the folder it
+        looks at changes under it.
+        """
+        self.choices = QToolButton()
+        self.choices.setText("▾")
+        self.choices.setToolTip("the other files here that could go in this field")
+        self.choices.setPopupMode(QToolButton.InstantPopup)
+
+        menu = QMenu(self.choices)
+        menu.aboutToShow.connect(lambda: self._offer(menu, choices, empty))
+        self.choices.setMenu(menu)
+        self.row.addWidget(self.choices)
+
+    def _offer(self, menu: QMenu, choices, empty: str) -> None:
+        """Fill the '▾' with what there is now, the one in the field ticked."""
+        menu.clear()
+        here = self.text()
+        for path in choices():
+            action = menu.addAction(
+                Path(path).name, lambda _=False, path=path: self.pick(str(path))
+            )
+            action.setToolTip(str(path))
+            action.setCheckable(True)
+            action.setChecked(str(path) == here)
+        if menu.isEmpty():
+            menu.addAction(empty).setEnabled(False)
+
+    def pick(self, path: str) -> None:
+        """Put a path in the field, as though it had been browsed to."""
+        self.edit.setText(path)
+        self.picked.emit(path)
 
     def set_start_dir(self, folder) -> None:
         """Where Browse opens, normally the project folder."""

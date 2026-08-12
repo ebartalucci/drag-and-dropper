@@ -140,6 +140,15 @@ def choose(panel, name, which=0):
     combo.setCurrentIndex(offered(combo).index(name))
 
 
+def choose_run(panel, said):
+    """Choose a run in the list on the left by what its line says."""
+    for row in range(panel.runs.count()):
+        if said in panel.runs.item(row).text():
+            panel.runs.setCurrentRow(row)
+            return panel.runs.item(row)
+    raise AssertionError(f"no run saying {said!r} is listed")
+
+
 # --- the window itself -----------------------------------------------------
 
 
@@ -244,6 +253,159 @@ def test_a_bad_path_is_reported_and_loads_nothing(window, monkeypatch):
 
     assert window.session.datasets == {}
     assert shown and "not there" in shown[0]
+
+
+@pytest.fixture
+def two_pdbs(tmp_path):
+    """
+    A folder holding the same structure twice, one written after the other.
+
+    What a cp2k run leaves behind: several files a role could take, of which
+    the newest - the one the folder is read as holding - is not the one meant.
+    """
+    import shutil
+    import time
+
+    source = DATA / "cp2k" / "FAPbI3_4x4x4.pdb"
+    if not source.exists():
+        pytest.skip("reference data for cp2k is not available")
+
+    folder = tmp_path / "run"
+    folder.mkdir()
+    for name in ("wanted.pdb", "written-last.pdb"):
+        shutil.copy(source, folder / name)
+    old = time.time() - 3600
+    os.utime(folder / "wanted.pdb", (old, old))
+    return folder
+
+
+@pytest.fixture
+def no_dialog(monkeypatch):
+    """The dialog is filled in and read from, never shown."""
+    from d2d.gui import load_dialog as module
+
+    monkeypatch.setattr(module.LoadRunDialog, "exec_", lambda self: None)
+
+
+def test_the_field_offers_the_other_files_that_could_go_in_it(window, two_pdbs):
+    """The guess is one of several files; the field says which."""
+    window.session.project_dir = two_pdbs
+    dialog = left(window).by_hand()
+    dialog.software.setCurrentText("pdb")
+    dialog.structure.setCurrentText("structure")
+
+    menu = dialog._role_rows["pdb"].choices.menu()
+    menu.aboutToShow.emit()          # filled when opened, not before
+
+    assert [action.text() for action in menu.actions()] == [
+        "written-last.pdb", "wanted.pdb"
+    ]
+    menu.actions()[1].trigger()
+    assert dialog._role_rows["pdb"].text() == str(two_pdbs / "wanted.pdb")
+
+
+def test_a_run_read_the_wrong_way_round_is_read_again_under_its_own_name(
+        window, two_pdbs, no_dialog):
+    """The wrong '.pdb' is one field to change, and the run stays the run."""
+    window.session.project_dir = two_pdbs
+    panel = left(window)
+
+    guessed = next(one for one in window.session.found
+                   if one.software == "pdb" and one.structure == "structure")
+    assert guessed.files["pdb"].name == "written-last.pdb", "the newest of them"
+    dataset = window.session.load_found(guessed)
+
+    choose_run(panel, dataset.name)
+    panel.change_files()
+
+    dialog = panel.by_hand()
+    assert dialog.software.currentText() == "pdb"
+    assert dialog.structure.currentText() == "structure"
+    assert dialog._role_rows["pdb"].text() == str(guessed.files["pdb"])
+    assert dialog.name.text() == dataset.name
+
+    dialog._role_rows["pdb"].setText(str(two_pdbs / "wanted.pdb"))
+    dialog.load()
+
+    assert list(window.session.datasets) == [dataset.name], "one run, not two"
+    assert window.session.datasets[dataset.name].files["pdb"].name == "wanted.pdb"
+
+
+def test_a_run_read_again_stays_chosen_in_the_panel_that_was_on_it(
+        window, two_pdbs, no_dialog):
+    window.session.project_dir = two_pdbs
+    panel = left(window)
+    dataset = window.session.load_found(
+        next(one for one in window.session.found if one.software == "pdb")
+    )
+
+    view = panel_of(window, "Structure in 3D (charges)")
+    choose(view, dataset.name)
+
+    choose_run(panel, dataset.name)
+    panel.change_files()
+    dialog = panel.by_hand()
+    dialog._role_rows["pdb"].setText(str(two_pdbs / "wanted.pdb"))
+    dialog.load()
+
+    assert view.source.combos[0].currentText() == dataset.name
+    assert view.current_dataset().files["pdb"].name == "wanted.pdb"
+
+
+def test_a_run_not_read_yet_is_read_from_the_files_you_name(
+        window, two_pdbs, no_dialog):
+    """Correcting the guess before reading it, rather than reading it twice."""
+    window.session.project_dir = two_pdbs
+    panel = left(window)
+    choose_run(panel, "pdb structure")
+
+    panel.change_files()
+    dialog = panel.by_hand()
+    assert dialog.name.text() == "", "a run of its own, named after its file"
+    dialog._role_rows["pdb"].setText(str(two_pdbs / "wanted.pdb"))
+    dialog.load()
+
+    dataset = next(iter(window.session.datasets.values()))
+    assert dataset.name == "wanted"
+    assert dataset.files["pdb"].name == "wanted.pdb"
+
+
+def test_nothing_chosen_is_said_rather_than_a_dialog_of_nothing(
+        window, monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    shown = []
+    monkeypatch.setattr(
+        module.QMessageBox, "information",
+        lambda *args, **kwargs: shown.append(args[1]),
+    )
+    left(window).change_files()
+
+    assert shown == ["Nothing chosen"]
+    assert window.session.datasets == {}
+
+
+def test_a_run_loaded_after_one_was_changed_is_a_run_of_its_own(
+        window, two_pdbs, no_dialog):
+    """The dialog is kept and reused; what it was last doing does not stick."""
+    window.session.project_dir = two_pdbs
+    panel = left(window)
+    dataset = window.session.load_found(
+        next(one for one in window.session.found if one.software == "pdb")
+    )
+
+    choose_run(panel, dataset.name)
+    panel.change_files()
+    panel.by_hand().load()              # read again, under its own name
+    assert list(window.session.datasets) == [dataset.name]
+
+    panel.load_by_hand()
+    dialog = panel.by_hand()
+    assert dialog.ok.text() == "Load run"
+    dialog._role_rows["pdb"].setText(str(two_pdbs / "wanted.pdb"))
+    dialog.load()
+
+    assert len(window.session.datasets) == 2
 
 
 def test_what_was_typed_survives_a_change_of_code(window):

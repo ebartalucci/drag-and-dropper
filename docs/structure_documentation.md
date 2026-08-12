@@ -305,6 +305,8 @@ it stays exact.
     detect(folder)                      everything that could be read here
     detect(folder, "thermodynamics")    only what a convergence check needs
     detect_one(folder, "thermodynamics")the best of them, or an error
+    role_files(folder, "cp2k", "atomic_orbitals", "topology")
+                                        the files a role was chosen from
 
 **No code is named in it.** Each parser says what its own files are called, in
 a `FILES` table next to the reader that takes them:
@@ -327,6 +329,13 @@ extension, which is what keeps a GROMACS `md.log` from being read as LAMMPS —
 then how many files matched, then the most recent. A parser none of whose
 required files are present is not offered at all, so a lone `.pdb` does not
 make a folder a Bader analysis.
+
+A role is filled by the most recently written file its patterns match, which
+is a guess, and a run that wrote five `.pdb` is where it goes wrong.
+`role_files(folder, software, structure, role)` gives all of them, newest
+first — what the guess chose between — so that whatever offers a way of
+changing it (the window's `Change files…`, see *Analysis*) can say what else
+was there.
 
 A folder is one run for now: only the files sitting in it are considered
 (and its `.d2d` folder), not what its subfolders hold.
@@ -543,9 +552,19 @@ like it holds are one list, the second marked `⟨read⟩`; double-clicking one
 reads it. `Load run…` opens the dialog that asks what the parsing layer asks:
 which code, which core data structure, and a file per role (`parsers.file_roles`,
 so a new parser shows up on its own), with a folder tree to double-click files
-from and fields that take a dropped file. `Save…` writes a run out (see
-*Saving a parsed run*), `Forget` takes it out of the panels, `Look again`
-re-reads the folder after it has changed.
+from and fields that take a dropped file. Each field also has a `▾` of the
+files of the folder that could fill it (`workflows.role_files`), newest first,
+which is what the guessing chose between.
+
+`Change files…` is the same dialog opened on the run chosen, filled in with
+the files it was read from — the guess put in front of you to be corrected, so
+that a run writing five `.pdb` of which the newest is not the one meant is one
+field to change rather than a form to fill in again. A run already read is
+read again under its own name and keeps its place in the panels; a run the
+folder merely offers is read for the first time, with the files named rather
+than the files guessed. `Save…` writes a run out (see *Saving a parsed run*),
+`Forget` takes it out of the panels, `Look again` re-reads the folder after it
+has changed.
 
 *On the right*: one to four panels, `Add panel` / `Remove panel`. Each panel
 is an analysis, the run(s) it works on, and two rows of controls:

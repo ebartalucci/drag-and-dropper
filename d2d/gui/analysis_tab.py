@@ -216,6 +216,13 @@ class ProjectPanel(QWidget):
         again.setToolTip("look at the folder again, after it has changed")
         again.clicked.connect(lambda: self.session.look())
 
+        change = QPushButton("Change files…")
+        change.setToolTip(
+            "say which files the run chosen above is made of, when the "
+            "folder was read the wrong way round"
+        )
+        change.clicked.connect(self.change_files)
+
         keep = QPushButton("Save…")
         keep.setToolTip(
             "write this run as it stands, so that it can be loaded again "
@@ -233,6 +240,7 @@ class ProjectPanel(QWidget):
         top.addWidget(again)
 
         bottom = QHBoxLayout()
+        bottom.addWidget(change)
         bottom.addWidget(keep)
         bottom.addWidget(drop)
         bottom.addStretch(1)
@@ -467,7 +475,41 @@ class ProjectPanel(QWidget):
 
     def load_by_hand(self) -> None:
         """Open the dialog that asks which file plays which role."""
-        self.by_hand().exec_()
+        dialog = self.by_hand()
+        dialog.start_fresh()
+        dialog.exec_()
+
+    def change_files(self) -> None:
+        """
+        Say which files the chosen run is made of, rather than be told.
+
+        The folder is read by guessing, and a run that wrote several files a
+        role could take - five '.pdb' of one cp2k run - is read as the newest
+        of them, which is not always the one meant. This opens the dialog
+        already filled in with what was guessed, so that the file that is
+        wrong is the one thing to change.
+
+        A run already read is read again under its own name and keeps its
+        place in the panels; one only found is read for the first time, with
+        the files it is actually made of.
+        """
+        kind, thing = self._chosen_run()
+        if thing is None:
+            QMessageBox.information(
+                self, "Nothing chosen",
+                "Choose a run above, then say which files it is made of.",
+            )
+            return
+
+        read = kind == "dataset"
+        dialog = self.by_hand()
+        dialog.prefill(
+            thing.software, thing.structure, thing.files,
+            name=thing.name if read else "",
+            replacing=thing.name if read else None,
+            options=thing.options if read else None,
+        )
+        dialog.exec_()
 
     def by_hand(self) -> LoadRunDialog:
         """
