@@ -5,7 +5,8 @@ The other end of the window from Analysis. That reads what a run produced;
 this writes what the next ones are asked to do - open the deck a run used,
 say what should be different about each of them, and write them out.
 
-    open a deck    an .inp, its .inc files followed, or a new empty one
+    open a deck    clicked in Projects, on the left: an .inp, its .inc files
+                   followed. Or 'New deck', for an empty one
     the folder     what goes in every run beside the deck: the launcher, a
                    topology, a structure - added by hand
     change it      one of its @SET variables
@@ -14,6 +15,8 @@ say what should be different about each of them, and write them out.
     read anything  one panel shows whatever was last clicked, wherever it was
                    clicked: a file in the project, a file of the deck, a file
                    of a run that has not been written yet
+    change it      and a file of a run that has not been written yet can be
+                   typed into, because nothing it says is on the disk yet
 
 The making is a pipeline, and every step of it can be left out::
 
@@ -31,6 +34,38 @@ written until 'Write runs', and what is written is the whole run folder - the
 deck, its includes, its structure and its launcher - so a run stands on its
 own wherever it is moved to.
 
+Changing a file before it is written
+------------------------------------
+The panel that reads a file of a preview is also the one that changes it. A
+run under 'What it would make' is not on the disk, so its files are only text
+this tab is holding, and typing into them is allowed where typing into a file
+of the project is not::
+
+    Apply               keep it, in this run
+    Apply to every run  keep it, in all of them - which is how the partition
+                        or the walltime of a launcher is changed once for
+                        forty runs, each of them keeping its own job name
+    Revert              back to what the recipe made
+
+What is changed is the copy that will be written, never the file it was read
+out of: the launch script on the disk, the deck that was opened, the structure
+that is being copied in are all left exactly as they are. The changes are kept
+against the file's name and put back after every 'Preview', so working on the
+form does not throw away a launcher that was already fixed up.
+
+And then off to a machine
+-------------------------
+A run folder that stands on its own is one that can be sent somewhere, which
+is the last step and the one after 'Write runs':
+
+    Send to cluster…   the folders that were just written, up to a cluster,
+                       and - once they are there - handed to its queue
+
+It is `send_dialog` over `d2d.sync.push` and `d2d.sync.submit`, the same
+rsync-over-ssh the Lab deck brings data down with, pointed the other way. It
+only ever offers what this tab has actually written, so what is sent is what
+was previewed here.
+
 Naming a file
 -------------
 Every field that wants one has a '←' beside it: arm it, then click - or
@@ -43,6 +78,7 @@ is clicked, or the folder a file that is clicked sits in.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt5.QtCore import QDir, Qt
@@ -74,11 +110,16 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ..inputs import continuation, derive, motion, series
+from ..inputs import continuation, derive, launch, motion, series
 from ..inputs.cp2k import Input, InputError
+from .send_dialog import SendDialog
 from .session import Session
 
 NOTHING = "(none)"      # the same 'no project' entry the Analysis tab offers
+
+# what the tab says it is holding when it is holding nothing, which is also
+# where a deck is opened from
+NO_DECK = "no deck open — click one in Projects, on the left"
 
 # what the tree shows unless it is asked for everything: the files a deck is
 # made of, plus the .restart CP2K writes, which is a deck in its own right
@@ -123,6 +164,16 @@ HERE = "  (this project)"
 # where a deck usually keeps the file its system is in, best guess first
 SYSTEM_VARIABLES = ("PDBFILE", "COORD", "STRUCTURE", "XYZFILE", "SYSTEM")
 
+# what the reading panel says about itself, which is the whole of what makes
+# typing into a preview safe to do
+CHANGEABLE = ("this one can be changed: what is typed here goes into the run "
+              "folder, and the file it came from is left as it is")
+CHANGED = "changed - 'Apply' keeps it, and leaving this file keeps it too"
+LOCKED = "the file as it is on the disk; open it in a preview to change it"
+
+# how a file that has been changed by hand is marked in the preview tree
+EDITED = "   (edited)"
+
 
 def _faint(text: str) -> QLabel:
     label = QLabel(text)
@@ -147,6 +198,16 @@ class InputsTab(QWidget):
         self.runs: list = []
         # the files added by hand, copied into every run folder as they are
         self.extras: list[Path] = []
+        # where the last 'Write runs' landed, and under which names, so that
+        # 'Send to cluster' offers what was really written rather than what
+        # the form happens to say now
+        self.written_into: Path | None = None
+        self.written_runs: list[str] = []
+        # what has been typed into a preview, and is put back into the runs
+        # after every 'Preview': {(run name or None for all, file): text}
+        self.edits: dict[tuple[str | None, str], str] = {}
+        # which file of which run the reading panel is changing, if any
+        self._editing: tuple[int, str] | None = None
         # the field waiting for a file to be clicked in the tree, if any
         self._pickers: list = []
         self._form_pickers: list = []   # the ones the recipe form owns
@@ -190,18 +251,22 @@ class InputsTab(QWidget):
         return head
 
     def _toolbar(self) -> QVBoxLayout:
-        open_ = QPushButton("Open…")
-        open_.setToolTip("a deck from anywhere, inside a project or not")
-        open_.clicked.connect(self.open_deck)
+        """
+        What is open, and the one deck that cannot be clicked open.
+
+        A deck is opened by clicking it in Projects, on the left - which is
+        where the decks are - so there is no 'Open…' here to do the same thing
+        through a file dialog. A new deck is the exception: it is not anywhere
+        to be clicked yet.
+        """
         new = QPushButton("New deck")
         new.setToolTip("an empty &GLOBAL and &FORCE_EVAL to build on")
         new.clicked.connect(self.new_deck)
 
-        self.label = _faint("no deck open")
+        self.label = _faint(NO_DECK)
 
         row = QHBoxLayout()
         row.addWidget(self.label, 1)
-        row.addWidget(open_)
         row.addWidget(new)
 
         column = QVBoxLayout()
@@ -628,10 +693,22 @@ class InputsTab(QWidget):
         self.write.setEnabled(False)
         self.write.clicked.connect(self.write_runs)
 
+        # the step after writing them: onto the machine they are meant to run
+        # on. Off until something has been written, because what is sent is
+        # folders that exist rather than a preview.
+        self.send = QPushButton("Send to cluster…")
+        self.send.setEnabled(False)
+        self.send.setToolTip(
+            "send the folders that were just written up to a cluster, and - "
+            "once they are there - hand them to its queue"
+        )
+        self.send.clicked.connect(self.send_runs)
+
         actions = QHBoxLayout()
         actions.addStretch(1)
         actions.addWidget(preview)
         actions.addWidget(self.write)
+        actions.addWidget(self.send)
 
         self.made = QTreeWidget()
         self.made.setHeaderHidden(True)
@@ -653,16 +730,58 @@ class InputsTab(QWidget):
 
     def _reading(self) -> QWidget:
         """
-        The one panel that shows a file, wherever the file was clicked.
+        The one panel that shows a file, wherever the file was clicked - and
+        changes it, when the file is one that has not been written yet.
 
         The deck, a file in the project tree, a file of a run that has not
         been written yet - all the same question, so all one panel, and what
         is being read is said above it rather than guessed at.
+
+        A file of a preview is the one kind that can be typed into. It is not
+        on the disk: it is text this tab worked out and is holding, so
+        changing it changes what will be written and nothing else. Anything
+        that is on the disk is read-only here, because a reading panel is no
+        place to edit somebody's files by accident.
         """
         self.viewing = _faint("nothing open")
         self.text = _mono(QPlainTextEdit())
         self.text.setReadOnly(True)
         self.text.setMinimumHeight(160)
+        self.text.document().modificationChanged.connect(self._typed_into)
+
+        self.changeable = _faint(LOCKED)
+
+        self.keep = QPushButton("Apply")
+        self.keep.setToolTip(
+            "keep what is typed here for this run.\n\nThe file it came from "
+            "is not touched: what changes is the copy that 'Write runs' will "
+            "put in the run folder."
+        )
+        self.keep.clicked.connect(self.apply_edit)
+
+        self.keep_everywhere = QPushButton("Apply to every run")
+        self.keep_everywhere.setToolTip(
+            "keep it for all the runs at once - the partition or the "
+            "walltime of a launcher, changed once for forty runs.\n\nA launch "
+            "script still gets its own job name in each folder."
+        )
+        self.keep_everywhere.clicked.connect(self.apply_edit_everywhere)
+
+        self.revert = QPushButton("Revert")
+        self.revert.setToolTip(
+            "back to what the recipe made, throwing the changes to this file "
+            "away"
+        )
+        self.revert.clicked.connect(self.revert_edit)
+
+        for button in (self.keep, self.keep_everywhere, self.revert):
+            button.setEnabled(False)
+
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.changeable, 1)
+        buttons.addWidget(self.keep)
+        buttons.addWidget(self.keep_everywhere)
+        buttons.addWidget(self.revert)
 
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -670,6 +789,7 @@ class InputsTab(QWidget):
         layout.addWidget(QLabel("<b>The deck</b>, or whatever else was clicked"))
         layout.addWidget(self.viewing)
         layout.addWidget(self.text, 1)
+        layout.addLayout(buttons)
         return panel
 
     # ------------------------------------------------------- naming a file
@@ -858,18 +978,11 @@ class InputsTab(QWidget):
     def _on_filter_changed(self, _state) -> None:
         self.model.setNameFilters([] if self.everything.isChecked() else DECKS)
 
-    def open_deck(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Open a CP2K deck", str(self.session.project_dir),
-            "CP2K input (*.inp *.restart *.inc);;All files (*)"
-        )
-        if path:
-            self.load(Path(path))
-
     def new_deck(self) -> None:
         self.deck = Input.new(project=self.session.project_dir.name or "project")
         self.source = None
         self.runs = []
+        self.edits = {}
         self.session.message.emit("new deck")
         self._refresh()
 
@@ -881,6 +994,9 @@ class InputsTab(QWidget):
             return
         self.source = path
         self.runs = []
+        # another deck is another set of runs; what was typed into the last
+        # one was typed into files that no longer exist even as a preview
+        self.edits = {}
         if self.deck.warnings:
             self.session.message.emit(self.deck.warnings[0])
         self._refresh()
@@ -889,12 +1005,14 @@ class InputsTab(QWidget):
 
     def _refresh(self) -> None:
         self.variables.clear()
+        # the preview goes, so the file the panel was changing goes with it
+        self._editing = None
         self.made.clear()
         self.write.setEnabled(False)
         self._refresh_files()
 
         if self.deck is None:
-            self.label.setText("no deck open")
+            self.label.setText(NO_DECK)
             return
 
         self.label.setText(str(self.source) if self.source else "new deck")
@@ -956,9 +1074,26 @@ class InputsTab(QWidget):
             self._view_text(str(self.source) if self.source else "new deck",
                             self.deck.text())
 
-    def _view_text(self, what: str, text: str) -> None:
+    def _view_text(self, what: str, text: str, editing=None) -> None:
+        """
+        Show a file, and say whether this one can be typed into.
+
+        `editing` is (which run, which file of it) for a file of a preview,
+        and None for anything that is on the disk. Whatever was being changed
+        before is kept on the way past, so that clicking the next run to look
+        at it is not a way of losing the line just typed.
+        """
+        self._commit()
+
         self.viewing.setText(what)
+        self.text.setReadOnly(editing is None)
         self.text.setPlainText(text)
+        self.text.document().setModified(False)
+
+        self._editing = editing
+        for button in (self.keep, self.keep_everywhere, self.revert):
+            button.setEnabled(editing is not None)
+        self.changeable.setText(CHANGEABLE if editing is not None else LOCKED)
 
     def _view_path(self, path: Path) -> None:
         """Show a file as it is on disk, whatever kind of file it is."""
@@ -1424,10 +1559,19 @@ class InputsTab(QWidget):
             self.script.setText(path)
 
     def preview(self) -> None:
-        """Work the runs out and show them; nothing is written."""
+        """
+        Work the runs out and show them; nothing is written.
+
+        The runs are made again from the form each time, so anything typed
+        into the last preview would go with them - `_apply_edits` puts it back
+        once they are made.
+        """
         if self.deck is None:
             QMessageBox.information(self, "Preview", "Open a deck first.")
             return
+
+        self._commit()          # what is in the panel belongs to the old runs
+        self._editing = None
 
         try:
             self.runs = series.plan(
@@ -1444,6 +1588,7 @@ class InputsTab(QWidget):
             QMessageBox.warning(self, "Preview", str(exc))
             return
 
+        self._apply_edits()
         self._show_runs()
         self.write.setEnabled(bool(self.runs))
         self.session.message.emit(
@@ -1469,7 +1614,7 @@ class InputsTab(QWidget):
                 ["what was done:"] + [f"   {change}" for change in run.changes]))
 
             for name in run.contents():
-                item = QTreeWidgetItem([name])
+                item = QTreeWidgetItem([self._shown_as(row, name)])
                 item.setData(0, Qt.UserRole, (row, name))
                 item.setToolTip(0, self._note_of(run, name))
                 folder.addChild(item)
@@ -1501,7 +1646,13 @@ class InputsTab(QWidget):
         return ""
 
     def _show_made(self, item) -> None:
-        """Read a file of a run that has not been written yet."""
+        """
+        Read a file of a run that has not been written yet - and change it.
+
+        Nothing here is on the disk, so the panel is opened for typing: see
+        `_reading`. The folder itself stands for its deck, which is the file
+        somebody means by clicking a run.
+        """
         what = item.data(0, Qt.UserRole) if item is not None else None
         if what is None:
             return
@@ -1510,12 +1661,9 @@ class InputsTab(QWidget):
         if not 0 <= row < len(self.runs):
             return
         run = self.runs[row]
-        where = f"{run.name or '.'}/"
-
-        if name is None:
-            self._view_text(where + run.deck.main, run.deck.text())
-        else:
-            self._view_text(where + name, self._contents_of(run, name))
+        name = name or run.deck.main
+        self._view_text(f"{run.name or '.'}/{name}",
+                        self._contents_of(run, name), editing=(row, name))
 
     def _contents_of(self, run, name: str) -> str:
         """
@@ -1539,8 +1687,228 @@ class InputsTab(QWidget):
                 return _read(Path(attachment.source))
         return ""
 
+    # ------------------------------------------- changing one before it lands
+
+    def _typed_into(self, changed: bool) -> None:
+        """Say, while it is being typed, that this is not kept yet."""
+        if self._editing is not None:
+            self.changeable.setText(CHANGED if changed else CHANGEABLE)
+
+    def apply_edit(self) -> None:
+        """Keep what is in the panel, for the run it was opened from."""
+        self._commit(force=True)
+
+    def apply_edit_everywhere(self) -> None:
+        """
+        Keep it for every run - the reason this is worth having.
+
+        A launch script is the same file in forty folders, and a partition or
+        a walltime that is wrong is wrong in all of them. Changed here it is
+        changed in all of them at once, and each folder still gets its own job
+        name, because that is the one line the launcher was never the same in.
+        """
+        if self._editing is None:
+            return
+        row, name = self._editing
+        self._remember(row, name, self.text.toPlainText(), everywhere=True)
+
+    def revert_edit(self) -> None:
+        """
+        This file back to what the recipe made.
+
+        Its own change first, and the one made to every run only when it has
+        none of its own - so reverting one run does not quietly undo the
+        walltime for the other thirty-nine.
+        """
+        if self._editing is None or not self.runs:
+            return
+        row, name = self._editing
+        run = self.runs[row]
+
+        if self.edits.pop((run.name, name), None) is not None:
+            said = f"{name} back to what the recipe made"
+        elif self.edits.pop((None, name), None) is not None:
+            said = f"{name} back to what the recipe made, in every run"
+        else:
+            return
+
+        # nothing in the panel is worth keeping now, and the runs are about to
+        # be worked out again from what is left
+        self.text.document().setModified(False)
+        self._editing = None
+
+        self.preview()
+        self._select_made(row, name)
+        self.session.message.emit(said)
+
+    def _commit(self, force: bool = False) -> None:
+        """
+        Keep whatever was typed, before the panel is left or replaced.
+
+        Typing into a preview and clicking the next run to compare them is one
+        movement, and the change should survive it. Nothing on the disk is
+        touched by this, which is what makes doing it without being asked all
+        right.
+        """
+        if self._editing is None:
+            return
+        if not force and not self.text.document().isModified():
+            return
+        row, name = self._editing
+        self._remember(row, name, self.text.toPlainText())
+
+    def _remember(self, row: int, name: str, text: str,
+                  everywhere: bool = False) -> None:
+        """
+        Keep a change against the file it was made to, and put it in the runs.
+
+        Kept by name rather than by run object, so that 'Preview' - which
+        works every run out again from the form - does not throw away a
+        launcher that was already fixed up. `_apply_edits` puts them back.
+        """
+        if not 0 <= row < len(self.runs):
+            return
+        run = self.runs[row]
+
+        targets = self.runs if everywhere else [run]
+        if not any([self._put(target, name, text, everywhere=everywhere)
+                    for target in targets]):
+            QMessageBox.warning(
+                self, "Apply",
+                f"{name} is no longer one of the files these runs hold, so "
+                f"what was typed was not kept. Press 'Preview' and try again."
+            )
+            return
+
+        if everywhere:
+            # one text for all of them: the changes made run by run are gone,
+            # because this is now what the file says everywhere
+            self.edits = {where: kept for where, kept in self.edits.items()
+                          if where[1] != name}
+        self.edits[(None if everywhere else run.name, name)] = text
+
+        self.text.document().setModified(False)
+        self.changeable.setText(CHANGEABLE)
+        self._mark_edits()
+        self.session.message.emit(
+            f"{name} changed in {'every run' if everywhere else run.name or '.'}"
+            f" - only in what will be written")
+
+    def _apply_edits(self) -> None:
+        """
+        Put the changes back into runs that have just been worked out again.
+
+        Every run first, then the ones made to a run of their own, so that a
+        run somebody went into by hand keeps what they did to it.
+        """
+        for run in self.runs:
+            for (where, name), text in sorted(
+                    self.edits.items(), key=lambda kept: kept[0][0] is not None):
+                if where is None or where == run.name:
+                    self._put(run, name, text, everywhere=where is None)
+
+    def _put(self, run, name: str, text: str, everywhere: bool = False) -> bool:
+        """
+        One file of one run, as it will be written rather than as it was read.
+
+        A file of the deck is read back into the deck, because a deck is a
+        tree and not text by the time it is written - and the reading is
+        forgiving and gives back what it was handed, so half a section typed
+        in the middle of a change is still what lands in the folder. Anything
+        else is an attachment, and one that was going to be copied from
+        somewhere becomes one that is written out of this text instead -
+        keeping the bits it would have been copied with, so a launcher that
+        was executable still is.
+        """
+        said = f"{name} changed by hand"
+        if name in run.deck.files:
+            parsed = Input.from_text(text, name=name, follow_includes=False)
+            run.deck.files[name] = parsed.files[name]
+            if said not in run.changes:      # applied twice is still one change
+                run.changes.append(said)
+            return True
+
+        for index, attachment in enumerate(run.attachments):
+            if attachment.name != name:
+                continue
+
+            body = text
+            if everywhere and name == self._script_name() and run.name:
+                # the one line a launcher was never the same in: put this
+                # run's job name back into the text taken from another
+                body, _ = launch.rename(text, derive.job_name(run.name))
+
+            run.attachments[index] = replace(
+                attachment,
+                source=None,
+                text=body,
+                mode=attachment.mode if attachment.mode is not None
+                else _mode_of(attachment.source),
+                note=f"{attachment.note}, changed by hand"
+                if attachment.note and "changed by hand" not in attachment.note
+                else attachment.note or "changed by hand",
+            )
+            if said not in run.changes:
+                run.changes.append(said)
+            return True
+        return False
+
+    def _edited(self, row: int, name: str) -> bool:
+        """Whether this file of this run is one that was typed into."""
+        if (None, name) in self.edits:
+            return True
+        if not 0 <= row < len(self.runs):
+            return False
+        return (self.runs[row].name, name) in self.edits
+
+    def _shown_as(self, row: int, name: str) -> str:
+        """A file of a preview, said with whether it was changed by hand."""
+        return name + (EDITED if self._edited(row, name) else "")
+
+    def _mark_edits(self) -> None:
+        """
+        Say in the tree which files were changed, without building it again.
+
+        Built again it would fold every run back up and let go of what was
+        being looked at, which is a poor answer to somebody typing one line.
+        """
+        for row in range(self.made.topLevelItemCount()):
+            folder = self.made.topLevelItem(row)
+            for index in range(folder.childCount()):
+                item = folder.child(index)
+                what = item.data(0, Qt.UserRole)
+                if what is None or what[1] is None:
+                    continue
+                item.setText(0, self._shown_as(*what))
+
+    def _select_made(self, row: int, name: str) -> None:
+        """Come back to one file of one run, after the tree was built again."""
+        folder = self.made.topLevelItem(row)
+        if folder is None:
+            return
+        folder.setExpanded(True)
+        for index in range(folder.childCount()):
+            item = folder.child(index)
+            what = item.data(0, Qt.UserRole)
+            if what is not None and what[1] == name:
+                self.made.setCurrentItem(item)
+                return
+        self.made.setCurrentItem(folder)
+
+    def _script_name(self) -> str:
+        """What the launch script is called in a run folder, if there is one."""
+        script = self.script.text().strip()
+        return Path(script).name if script else ""
+
     def write_runs(self) -> None:
-        """Write each run into a folder of its own, includes and all."""
+        """
+        Write each run into a folder of its own, includes and all.
+
+        Whatever is in the reading panel is kept first: a line typed into a
+        launcher and then written without pressing 'Apply' should be the line
+        that lands in the folder, not the one somebody meant to replace.
+        """
+        self._commit()
         if not self.runs:
             return
         folder = QFileDialog.getExistingDirectory(
@@ -1566,14 +1934,64 @@ class InputsTab(QWidget):
             QMessageBox.warning(self, "Write runs", str(exc))
             return
 
+        self.written_into = Path(folder)
+        self.written_runs = [run.name for run in self.runs]
+        self.send.setEnabled(True)
+
+        # the next step, said where the last one finished: a set of runs is
+        # written in order to be run, and the machine it runs on is not this
+        # one. The button is now live and is now the default, so the pipeline
+        # carries on where the eye already is.
+        self.send.setDefault(True)
+        self.send.setFocus()
+
         self.session.message.emit(
-            f"wrote {len(self.runs)} run(s), {len(written)} files, into {folder}")
+            f"wrote {len(self.runs)} run(s), {len(written)} files, into "
+            f"{folder} — 'Send to cluster…' puts them on a machine")
         QMessageBox.information(
             self, "Written",
             f"{len(self.runs)} run folder(s), {len(written)} files:\n\n  "
-            + "\n  ".join(run.name for run in self.runs[:12])
+            + "\n  ".join(run.name or "." for run in self.runs[:12])
             + ("\n  …" if len(self.runs) > 12 else "")
+            + "\n\nThey are ready to run. 'Send to cluster…' puts them on a "
+              "machine and, once they are there, hands them to its queue."
         )
+
+    def send_runs(self) -> None:
+        """
+        Send what was written up to a cluster, and queue it there.
+
+        Only what was written: the folder 'Write runs' landed in and the run
+        names it made. A form that has been changed since then describes runs
+        that are not on the disk, and sending those would be sending
+        something nobody has looked at.
+        """
+        if self.written_into is None:
+            QMessageBox.information(
+                self, "Send to cluster",
+                "Write the runs first: what is sent is the folders on the "
+                "disk, not the preview."
+            )
+            return
+
+        project = self.session.project
+        if project is None:
+            QMessageBox.information(
+                self, "Send to cluster",
+                "Choose a project first. The cluster folder, the launch "
+                "script and the submit command are kept with it, so the next "
+                "batch of runs is one button."
+            )
+            return
+
+        dialog = SendDialog(
+            self.session, project, self.written_into, self.written_runs,
+            script=Path(self.script.text().strip()).name
+            if self.script.text().strip() else "",
+            parent=self,
+        )
+        dialog.exec_()
+        dialog.deleteLater()
 
 
 def _ask(parent, title: str, label: str, value: str):
@@ -1599,6 +2017,16 @@ def _chosen(box: QComboBox) -> str:
     index = box.findText(text)
     where = box.itemData(index) if index >= 0 else None
     return str(where) if where else text
+
+
+def _mode_of(source) -> int | None:
+    """The bits a file would have been copied with, for one written instead."""
+    if source is None:
+        return None
+    try:
+        return Path(source).stat().st_mode & 0o777
+    except OSError:
+        return None
 
 
 def _quietly(button) -> None:

@@ -32,6 +32,11 @@ those travel with it; what a machine is called and how ssh reaches it stays
 in the registry, so a folder handed to someone else arrives with the rules
 and not with the way into a cluster.
 
+The submit commands are central for the same reason and the opposite one:
+``sbatch``, ``qsub`` or a wrapper of one's own is a fact about the machines
+one uses rather than about any one project, so it is written once here
+(``projects.commands``) and offered to every project.
+
 Fields
 ------
 The record is the one the Lab Deck page uses, key for key, so its JSON exports
@@ -47,6 +52,7 @@ from datetime import date
 from pathlib import Path
 
 from .sync.config import Cluster, Remote
+from .sync.submit import Command, defaults as default_commands
 
 HOME = Path.home() / ".d2d"
 REGISTRY = HOME / "projects.json"
@@ -100,6 +106,12 @@ class Project:
     # the cluster folders this project's data comes from, and the rules on
     # each of them; see `d2d.sync`
     remotes: list = field(default_factory=list)
+
+    # what the last 'send to cluster' was told: which machine, which folder
+    # out there, which launch script, which submit command. Kept so that the
+    # next batch of runs is one button rather than the same four answers -
+    # and kept with the project, because it is about this project's runs.
+    send: dict = field(default_factory=dict)
 
     created: float = field(default_factory=now)
     updated: float = field(default_factory=now)
@@ -202,6 +214,7 @@ class Project:
             "todos": self.todos,
             "notes": self.notes,
             "remotes": [remote.to_dict() for remote in self.remotes],
+            "send": self.send,
             "created": self.created,
             "updated": self.updated,
         })
@@ -216,7 +229,7 @@ class Project:
         known = {
             "id", "name", "status", "priority", "next", "waiting", "deadline",
             "software", "data", "jobs", "batches", "todos", "notes",
-            "remotes", "created", "updated", "path",
+            "remotes", "send", "created", "updated", "path",
         }
         path = record.get("path")
         return cls(
@@ -236,6 +249,7 @@ class Project:
             notes=list(record.get("notes") or []),
             remotes=[Remote.from_dict(entry)
                      for entry in record.get("remotes") or []],
+            send=dict(record.get("send") or {}),
             created=float(record.get("created") or now()),
             updated=float(record.get("updated") or now()),
             extra={key: value for key, value in record.items()
@@ -260,6 +274,10 @@ class Projects:
         # project folder copied to another machine should not arrive telling
         # it how to log into someone's cluster.
         self.clusters: list[Cluster] = []
+        # How a job is asked for on those machines - sbatch, qsub, a wrapper
+        # of one's own. Central like the machines and edited the same way; a
+        # registry that has never been asked starts on the shipped three.
+        self.commands: list[Command] = default_commands()
         self.projects: list[Project] = []
         if load:
             self.load()
@@ -278,6 +296,12 @@ class Projects:
         self.machines = list(record.get("machines") or MACHINES)
         self.clusters = [Cluster.from_dict(entry)
                          for entry in record.get("clusters") or []]
+        # An empty list is a list somebody emptied on purpose; only a file
+        # that never had one falls back to the shipped commands.
+        self.commands = ([Command.from_dict(entry)
+                          for entry in record["commands"]]
+                         if isinstance(record.get("commands"), list)
+                         else default_commands())
 
         self.projects = []
         for entry in record.get("projects") or []:
@@ -379,6 +403,7 @@ class Projects:
         return {
             "machines": self.machines,
             "clusters": [cluster.to_dict() for cluster in self.clusters],
+            "commands": [command.to_dict() for command in self.commands],
             "projects": [p.to_dict() for p in self.projects],
         }
 
@@ -398,6 +423,9 @@ class Projects:
         if record.get("clusters"):
             self.clusters = [Cluster.from_dict(entry)
                              for entry in record["clusters"]]
+        if record.get("commands"):
+            self.commands = [Command.from_dict(entry)
+                             for entry in record["commands"]]
         self.replace([Project.from_dict(entry) for entry in record["projects"]])
         return len(self.projects)
 
@@ -423,6 +451,29 @@ class Projects:
         """
         cluster_id = cluster if isinstance(cluster, str) else cluster.id
         self.clusters = [c for c in self.clusters if c.id != cluster_id]
+        self.save()
+
+    # ------------------------------------------------------ submit commands
+
+    def command(self, command_id: str) -> Command | None:
+        """The submit command something was queued with, if it is still there."""
+        return next((c for c in self.commands if c.id == command_id), None)
+
+    def add_command(self, name: str = "", command: str = "") -> Command:
+        entry = Command(name=name or command, command=command)
+        self.commands.append(entry)
+        self.save()
+        return entry
+
+    def remove_command(self, command: Command | str) -> None:
+        """
+        Forget a way of submitting.
+
+        Only the entry: a project that says it was submitted with it keeps
+        saying so, because that is what happened.
+        """
+        command_id = command if isinstance(command, str) else command.id
+        self.commands = [c for c in self.commands if c.id != command_id]
         self.save()
 
 

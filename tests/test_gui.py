@@ -1547,3 +1547,480 @@ def test_the_tree_stays_on_the_project_whatever_folder_is_being_worked_in(
 
     assert window.session.project_dir == folder.parent
     assert "the project folder" in panel.where.text()
+
+
+# --- changing a file of a preview before it is written ----------------------
+
+
+def previewed(window, script=True):
+    """Two runs previewed out of the reference deck, with their launcher."""
+    panel = open_deck(window)
+    if script:
+        panel.script.setText(str(DATA / "cp2k" / "energy.bash"))
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("MOTION/MD/TEMPERATURE = 300, 400")
+    panel.preview()
+    return panel
+
+
+def type_into(panel, text):
+    """
+    Put text in the reading panel the way a hand does.
+
+    Not `setPlainText`, which Qt takes for loading a file rather than typing
+    into one and leaves the document unmodified - and whether the document is
+    modified is exactly what says a change is worth keeping.
+    """
+    panel.text.selectAll()
+    panel.text.insertPlainText(text)
+
+
+def open_made(panel, name, row=0):
+    """Click one file of one previewed run, as a user would."""
+    folder = panel.made.topLevelItem(row)
+    for index in range(folder.childCount()):
+        if folder.child(index).text(0).startswith(name):
+            panel.made.setCurrentItem(folder.child(index))
+            return folder.child(index)
+    raise AssertionError(f"{name} is not in {holds(panel, row)}")
+
+
+def write_into(panel, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(module.QMessageBox, "information", lambda *a, **k: None)
+    panel.write_runs()
+
+
+def test_a_file_on_the_disk_is_read_only_and_one_of_a_preview_is_not(window):
+    panel = previewed(window)
+
+    open_made(panel, "energy.bash")
+
+    assert not panel.text.isReadOnly()
+    assert panel.keep.isEnabled()
+
+    # the same file, read where it really is: that one is somebody's file
+    panel.files.setCurrentRow(panel.files.count() - 1)
+
+    assert panel.text.isReadOnly()
+    assert not panel.keep.isEnabled()
+
+
+def test_a_launcher_changed_in_the_preview_leaves_the_original_alone(
+        window, tmp_path, monkeypatch):
+    script = DATA / "cp2k" / "energy.bash"
+    before = script.read_text()
+
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText().replace(
+        "--partition=nodes", "--partition=debug"))
+    panel.apply_edit()
+
+    write_into(panel, tmp_path, monkeypatch)
+
+    assert "--partition=debug" in \
+        (tmp_path / "01.temperature300" / "energy.bash").read_text()
+    # the run that was not changed, and the file it was all copied from
+    assert "--partition=nodes" in \
+        (tmp_path / "02.temperature400" / "energy.bash").read_text()
+    assert script.read_text() == before
+
+
+def test_a_change_to_every_run_keeps_each_its_own_job_name(
+        window, tmp_path, monkeypatch):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText().replace(
+        "--time=72:30:00", "--time=01:00:00"))
+    panel.apply_edit_everywhere()
+
+    write_into(panel, tmp_path, monkeypatch)
+
+    for folder, job in (("01.temperature300", "temperature300"),
+                        ("02.temperature400", "temperature400")):
+        text = (tmp_path / folder / "energy.bash").read_text()
+        assert "--time=01:00:00" in text
+        assert f"--job-name={job}" in text
+
+
+def test_a_launcher_changed_is_still_executable(window, tmp_path, monkeypatch):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText() + "\n# and one more line\n")
+    panel.apply_edit_everywhere()
+
+    write_into(panel, tmp_path, monkeypatch)
+
+    assert os.access(tmp_path / "01.temperature300" / "energy.bash", os.X_OK)
+
+
+def test_the_deck_itself_can_be_changed_in_the_preview(
+        window, tmp_path, monkeypatch):
+    panel = previewed(window, script=False)
+    open_made(panel, "energy.inp")
+    type_into(panel, panel.text.toPlainText().replace(
+        "PRINT_LEVEL MEDIUM", "PRINT_LEVEL LOW"))
+    panel.apply_edit_everywhere()
+
+    write_into(panel, tmp_path, monkeypatch)
+
+    assert "PRINT_LEVEL LOW" in \
+        (tmp_path / "02.temperature400" / "energy.inp").read_text()
+    assert "PRINT_LEVEL MEDIUM" in (DATA / "cp2k" / "energy.inp").read_text()
+
+
+def test_a_deck_is_written_as_it_was_typed(window, tmp_path, monkeypatch):
+    """
+    A deck goes back through the reader on its way into the run, so what is
+    written has to be what was typed - comments, blank lines and a section
+    left half open in the middle of a change included.
+    """
+    typed = "&GLOBAL\n  PROJECT x  ! a note\n\n@SET A 1\n&END GLOBAL\n&MOTION\n"
+
+    panel = previewed(window, script=False)
+    open_made(panel, "energy.inp")
+    type_into(panel, typed)
+    panel.apply_edit()
+
+    write_into(panel, tmp_path, monkeypatch)
+
+    assert (tmp_path / "01.temperature300" / "energy.inp").read_text() == typed
+
+
+def test_what_was_changed_survives_the_runs_being_worked_out_again(window):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText().replace(
+        "--partition=nodes", "--partition=debug"))
+    panel.apply_edit_everywhere()
+
+    panel.preview()          # the whole plan made again from the form
+
+    item = open_made(panel, "energy.bash", row=1)
+
+    assert "--partition=debug" in panel.text.toPlainText()
+    assert item.text(0).endswith("(edited)")
+
+
+def test_leaving_a_file_that_was_typed_into_keeps_what_was_typed(window):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText().replace(
+        "--partition=nodes", "--partition=debug"))
+
+    open_made(panel, "energy.inp")          # clicked away without applying
+    open_made(panel, "energy.bash")
+
+    assert "--partition=debug" in panel.text.toPlainText()
+
+
+def test_a_change_is_reverted_to_what_the_recipe_made(window):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText().replace(
+        "--partition=nodes", "--partition=debug"))
+    panel.apply_edit_everywhere()
+
+    open_made(panel, "energy.bash")
+    panel.revert_edit()
+
+    assert panel.edits == {}
+    assert "--partition=nodes" in panel.text.toPlainText()
+    assert "(edited)" not in " ".join(holds(panel))
+
+
+def test_reverting_one_run_leaves_the_change_made_to_the_others(window):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText().replace(
+        "--time=72:30:00", "--time=01:00:00"))
+    panel.apply_edit_everywhere()
+
+    open_made(panel, "energy.bash", row=1)
+    type_into(panel, panel.text.toPlainText().replace(
+        "--nodes=1", "--nodes=2"))
+    panel.apply_edit()
+    panel.revert_edit()
+
+    open_made(panel, "energy.bash", row=1)
+
+    assert "--nodes=1" in panel.text.toPlainText()
+    assert "--time=01:00:00" in panel.text.toPlainText()
+
+
+def test_another_deck_opened_forgets_what_was_typed_into_the_last_one(window):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, "#!/bin/bash\necho nothing\n")
+    panel.apply_edit_everywhere()
+
+    open_deck(window)
+
+    assert panel.edits == {}
+
+
+def test_typing_and_writing_without_pressing_apply_writes_what_was_typed(
+        window, tmp_path, monkeypatch):
+    panel = previewed(window)
+    open_made(panel, "energy.bash")
+    type_into(panel, panel.text.toPlainText().replace(
+        "--partition=nodes", "--partition=debug"))
+
+    write_into(panel, tmp_path, monkeypatch)      # no 'Apply' in between
+
+    assert "--partition=debug" in \
+        (tmp_path / "01.temperature300" / "energy.bash").read_text()
+
+
+# --- sending them to a cluster ---------------------------------------------
+
+
+def written_runs(window, tmp_path, monkeypatch):
+    """A deck previewed, written into tmp_path, and the tab that did it."""
+    from d2d.gui import inputs_tab as module
+
+    panel = open_deck(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("MOTION/MD/TEMPERATURE = 300, 400")
+    panel.script.setText(str(DATA / "cp2k" / "energy.bash"))
+    panel.preview()
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(module.QMessageBox, "information", lambda *a, **k: None)
+    panel.write_runs()
+    return panel
+
+
+def test_nothing_can_be_sent_before_it_has_been_written(window):
+    panel = open_deck(window)
+
+    assert not panel.send.isEnabled()
+
+
+def test_what_was_written_is_what_is_offered_to_be_sent(
+        window, tmp_path, monkeypatch):
+    panel = written_runs(window, tmp_path, monkeypatch)
+
+    assert panel.send.isEnabled()
+    assert panel.written_into == tmp_path
+    assert panel.written_runs == ["01.temperature300", "02.temperature400"]
+
+
+def sending(window, tmp_path, monkeypatch, sent=("energy.inp", "energy.bash"),
+            yes=("Send", "Submit")):
+    """
+    A send window over a cluster that answers without existing.
+
+    rsync and ssh are replaced the way `test_sync` replaces them: what is
+    worth testing here is what the window does with the answer. `yes` is the
+    questions it agrees to, by the title they are asked under - 'Sync it back'
+    is left out, so the offer at the end is declined unless a test wants it.
+    """
+    from d2d.gui import send_dialog as module
+    from d2d.sync.transfer import Item, Result
+
+    panel = written_runs(window, tmp_path, monkeypatch)
+    project = window.session.projects.add("cp2k run", tmp_path)
+    window.session.use(project)
+    window.session.projects.add_cluster("Daint", "daint")
+
+    planned = []
+
+    def plan(folder, cluster, remote_path, only=(), **kwargs):
+        planned.append(list(only))
+        return module.push.Upload(
+            cluster=cluster, source=Path(folder),
+            remote_path=f"/scratch/{remote_path}",
+            destination=f"daint:/scratch/{remote_path}/",
+            items=[Item(path=f"{name}/{file}", size=100, change=">f+++++++++")
+                   for name in only for file in sent],
+            folders=list(only),
+        )
+
+    def send(upload, chosen=None, on_line=None, should_stop=None):
+        crossed = list(chosen if chosen is not None
+                       else [item.path for item in upload.items])
+        return Result(transferred=crossed, total=100 * len(crossed))
+
+    asked = []
+
+    def question(_parent, title, text, *args, **kwargs):
+        asked.append(f"{title}: {text}")
+        return module.QMessageBox.Yes if title in yes else module.QMessageBox.No
+
+    monkeypatch.setattr(module.push, "plan", plan)
+    monkeypatch.setattr(module.push, "send", send)
+    monkeypatch.setattr(module.QMessageBox, "question", question)
+
+    dialog = module.SendDialog(window.session, project, tmp_path,
+                               panel.written_runs, script="energy.bash")
+    dialog.remote_path.setText("co2rr/new")
+    dialog.planned = planned
+    dialog.asked = asked
+    return dialog
+
+
+def queue_answers(monkeypatch):
+    """Replace the queue with one that hands out job ids, and say what it was asked."""
+    from d2d.gui import send_dialog as module
+    from d2d.sync.submit import Submission
+
+    asked = []
+
+    def submitting(cluster, remote_path, folders, script, command,
+                   on_done=None, should_stop=None, **kwargs):
+        asked.append((remote_path, list(folders), script, command.command))
+        for index, folder in enumerate(folders):
+            on_done(Submission(folder=folder, job_id=str(4823191 + index),
+                               output="Submitted batch job"))
+
+    monkeypatch.setattr(module.submit, "run", submitting)
+    return asked
+
+
+def until_done(dialog):
+    """
+    Let a run of the send window play out, step after step.
+
+    'Send' is a check, then a send, then - when it is asked for - a submit,
+    each started by the one before it landing in the window's own thread. So
+    the wait is a loop: whatever is running now, and then whatever that starts.
+    """
+    for _ in range(20):
+        if dialog.worker is not None:
+            dialog.worker.wait()
+        QApplication.instance().processEvents()
+        if not dialog._working:
+            break
+    return dialog
+
+
+def test_a_send_checks_first_and_says_what_went_up_run_by_run(
+        window, tmp_path, monkeypatch):
+    dialog = sending(window, tmp_path, monkeypatch)
+
+    dialog.run_send()
+    until_done(dialog)
+
+    # what the check answered, under the run it belongs to
+    assert dialog.tree.topLevelItemCount() == 2
+    first = dialog.tree.topLevelItem(0)
+    assert first.text(0) == "01.temperature300"
+    assert [first.child(i).text(0) for i in range(first.childCount())] == [
+        "energy.inp", "energy.bash"]
+    assert dialog.sent == ["01.temperature300", "02.temperature400"]
+    # and what it was told is kept, so the next batch is one button
+    assert dialog.project.send["remote_path"] == "co2rr/new"
+    assert dialog.project.send["script"] == "energy.bash"
+
+
+def test_a_run_unticked_is_not_even_asked_about(window, tmp_path, monkeypatch):
+    from PyQt5.QtCore import Qt
+
+    dialog = sending(window, tmp_path, monkeypatch)
+    dialog.tree.topLevelItem(1).setCheckState(0, Qt.Unchecked)
+
+    assert dialog._wanted_folders() == ["01.temperature300"]
+
+    dialog.run_send()
+    until_done(dialog)
+
+    assert dialog.planned == [["01.temperature300"]]
+    assert dialog.sent == ["01.temperature300"]
+
+
+def test_nothing_crosses_when_the_question_is_answered_no(
+        window, tmp_path, monkeypatch):
+    dialog = sending(window, tmp_path, monkeypatch, yes=())
+
+    dialog.run_send()
+
+    assert dialog.planned == []
+    assert dialog.worker is None
+    assert dialog.asked and dialog.asked[0].startswith("Send:")
+
+
+def test_the_queueing_is_offered_before_anything_has_been_sent(
+        window, tmp_path, monkeypatch):
+    dialog = sending(window, tmp_path, monkeypatch)
+
+    assert dialog.queueing.isEnabled()
+    assert not dialog.queueing.isChecked()
+    assert dialog.send.text() == "Send 2 run(s)"
+
+    dialog.queueing.setChecked(True)
+
+    assert dialog.send.text() == "Send and submit 2 run(s)"
+
+
+def test_send_and_submit_are_one_press(window, tmp_path, monkeypatch):
+    dialog = sending(window, tmp_path, monkeypatch)
+    asked = queue_answers(monkeypatch)
+    dialog.queueing.setChecked(True)
+
+    dialog.run_send()
+    until_done(dialog)
+
+    assert asked == [("/scratch/co2rr/new",
+                      ["01.temperature300", "02.temperature400"],
+                      "energy.bash", "sbatch")]
+    # the one question covered both halves of it
+    assert len([one for one in dialog.asked if one.startswith("Send:")]) == 1
+    assert "sbatch energy.bash" in dialog.asked[0]
+    assert [job["jobid"] for job in dialog.project.jobs] == ["4823191", "4823192"]
+    assert all(job["status"] == "queued" for job in dialog.project.jobs)
+    assert "job 4823191" in listed(dialog.submitted)[0]
+
+
+def test_a_send_that_cannot_be_queued_says_so_before_it_sends(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import send_dialog as module
+
+    dialog = sending(window, tmp_path, monkeypatch)
+    said = []
+    monkeypatch.setattr(module.QMessageBox, "information",
+                        lambda _p, title, text, *a, **k: said.append(text))
+    dialog.queueing.setChecked(True)
+    dialog.script.setText("")
+
+    dialog.run_send()
+
+    assert dialog.planned == []
+    assert said and "launch script" in said[0]
+
+
+def test_runs_already_out_there_can_be_queued_without_being_sent_again(
+        window, tmp_path, monkeypatch):
+    dialog = sending(window, tmp_path, monkeypatch)
+    asked = queue_answers(monkeypatch)
+    dialog.queueing.setChecked(True)
+
+    dialog.run_submit()
+    until_done(dialog)
+
+    assert dialog.planned == []          # nothing was sent
+    assert asked == [("co2rr/new",
+                      ["01.temperature300", "02.temperature400"],
+                      "energy.bash", "sbatch")]
+    assert [job["jobid"] for job in dialog.project.jobs] == ["4823191", "4823192"]
+
+
+def test_a_submit_command_added_is_offered_the_next_time(window, tmp_path):
+    from d2d.gui.send_dialog import CommandsDialog
+
+    projects = window.session.projects
+    dialog = CommandsDialog(projects)
+    dialog._add()
+    projects.commands[-1].name = "Ours"
+    projects.commands[-1].command = "submit-job"
+    projects.save()
+
+    from d2d.projects import Projects
+    again = Projects(projects.registry)
+
+    assert "submit-job" in [command.command for command in again.commands]
