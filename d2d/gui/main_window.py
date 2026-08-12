@@ -4,7 +4,7 @@ The window: three tabs over one Session.
     Lab deck   every project, and what each of them is waiting for
     Analysis   the projects on the left, what one makes of their runs on the
                right
-    Inputs     writing input files for a code; nothing yet
+    Inputs     the deck a run is given, and the next run made out of it
 
 The tabs are built once and kept by the QTabWidget, so leaving a tab and
 coming back finds the projects, the runs read and the plots drawn still there.
@@ -18,17 +18,9 @@ from PyQt5.QtWidgets import QApplication, QMainWindow, QTabWidget
 
 from . import web
 from .analysis_tab import AnalysisTab
+from .inputs_tab import InputsTab
 from .lab_deck_tab import LabDeckTab
 from .session import Session
-from .widgets import Placeholder
-
-INPUT_TEXT = """
-Writing input files for a code will live here: start from a template, set what
-changes, and write the deck out into the project folder.
-<br><br>
-Nothing is implemented yet; the writers and templates it will use are the
-empty <code>d2d.writers</code> and <code>d2d.templates</code> packages.
-"""
 
 
 class MainWindow(QMainWindow):
@@ -40,7 +32,7 @@ class MainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.addTab(LabDeckTab(session), "Lab deck")
         tabs.addTab(AnalysisTab(session), "Analysis")
-        tabs.addTab(Placeholder("Inputs", INPUT_TEXT), "Inputs")
+        tabs.addTab(InputsTab(session), "Inputs")
         self.setCentralWidget(tabs)
 
         self.statusBar().showMessage(f"folder: {session.project_dir}")
