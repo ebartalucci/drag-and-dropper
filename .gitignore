@@ -9,7 +9,7 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 tests/vasp_bands/vasprun.xml
-
+tests/data/
 # Raw VASP/simulation data — kept local, never committed
 raw_data/
 
