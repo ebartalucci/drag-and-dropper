@@ -541,13 +541,16 @@ straight in.
 #### Analysis
 The projects on the left, what one makes of them on the right.
 
-*On the left*: the project being worked on (`+` starts one on a folder, `−`
-takes one off the list without touching its folder, `…` points it at another
-main folder), which of its folders to work in — a menu that appears only for a
-project that is in more than one, the rest being added on the Lab deck — a
-tree of that folder's subfolders — one folder per run is the usual way to
-work, and clicking one reads that folder rather than the whole project — and
-what that folder holds. Runs already read and runs the folder merely looks
+*On the left*: the project being worked on — chosen, not edited: projects are
+started, dropped and given their folders on the Lab deck, which is the one
+place what a project is gets said — which of its folders to work in, a menu
+that appears only for a project that is in more than one, a tree of that
+folder's subfolders — one folder per run is the usual way to work, and
+clicking one reads that folder rather than the whole project — and what that
+folder holds. With no project chosen the tree is
+rooted at the folder the window was started in, as the Inputs tab roots it,
+and stays there while its subfolders are worked in; `Whole project` goes back
+to the top of it. Runs already read and runs the folder merely looks
 like it holds are one list, the second marked `⟨read⟩`; double-clicking one
 reads it. `Load run…` opens the dialog that asks what the parsing layer asks:
 which code, which core data structure, and a file per role (`parsers.file_roles`,

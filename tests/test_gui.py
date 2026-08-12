@@ -1112,6 +1112,25 @@ def test_a_project_deleted_on_the_deck_goes(window, monkeypatch):
     assert len(Projects(window.session.projects.registry)) == 0
 
 
+def test_a_project_deleted_on_the_deck_leaves_its_folder_alone(
+        window, folder_of, monkeypatch):
+    """The deck is the only way out of the list now, so it is the one tested."""
+    from d2d.gui import lab_deck_tab as module
+
+    folder = folder_of("cp2k")
+    project = window.session.projects.add("cp2k run", folder)
+    window.session.use(project)
+    monkeypatch.setattr(module.QMessageBox, "question",
+                        lambda *a, **k: module.QMessageBox.Yes)
+    monkeypatch.setattr(module.ProjectDialog, "exec_",
+                        lambda self: self._delete())
+
+    deck(window).open_project(project.id)
+
+    assert len(window.session.projects) == 0
+    assert folder.is_dir()
+
+
 def test_a_card_opens_wherever_it_is_clicked(window, tmp_path):
     """Not only in the gaps between its lines: the whole card is the button."""
     from PyQt5.QtCore import QEvent, QPoint, Qt
@@ -1258,6 +1277,39 @@ def test_a_subfolder_of_a_project_can_be_worked_in(window, folder_of,
     assert "gromacs" in left(window).where.text()
 
 
+def test_with_no_project_the_tree_shows_the_folder_in_use(window):
+    """
+    No project chosen is not nothing to look at: the folder in use is.
+
+    The Inputs tab has always shown it, and an empty tree beside a list of
+    that folder's runs only makes it look as though there is nothing there.
+    """
+    panel = left(window)
+
+    assert window.session.project is None
+    assert panel.tree.isEnabled()
+    assert panel.model.rootPath() == str(DATA)
+    assert DATA.name in panel.where.text()
+
+
+def test_with_no_project_a_subfolder_is_worked_in_without_losing_the_rest(
+        window, folder_of, tmp_path):
+    """The tree stays where it was rooted, and there is a way back up."""
+    window.session.project_dir = tmp_path
+    inside = folder_of("cp2k")
+    panel = left(window)
+
+    panel._on_subfolder_chosen(panel.model.index(str(inside)))
+
+    assert window.session.project_dir == inside.resolve()
+    assert panel.model.rootPath() == str(tmp_path), "the tree stays put"
+    assert "cp2k" in panel.where.text()
+
+    panel._use_project_folder()
+
+    assert window.session.project_dir == tmp_path.resolve()
+
+
 def test_the_other_folders_of_a_project_are_offered_and_worked_in(
         window, folder_of, tmp_path):
     """A project spread over a scratch tree and an archive is both of them."""
@@ -1320,19 +1372,22 @@ def test_forgetting_a_run_leaves_the_files_alone(window, folder_of):
     assert (folder / "FAPbI3_4x4x4-pbe-npt-1.ener").exists()
 
 
-def test_removing_a_project_leaves_its_folder_alone(window, folder_of,
-                                                    monkeypatch):
-    from d2d.gui import analysis_tab as module
+def test_what_a_project_is_is_not_said_from_the_analysis_tab(window):
+    """
+    One place says what the projects are and which folders they are in, and
+    that is the Lab deck.
 
-    folder = folder_of("cp2k")
-    window.session.use(window.session.projects.add("cp2k run", folder))
-    monkeypatch.setattr(module.QMessageBox, "question",
-                        lambda *a, **k: module.QMessageBox.Yes)
+    This tab chooses among the projects there are and works in the folders
+    they already have; nothing here starts one, drops one or gives one a
+    folder.
+    """
+    from PyQt5.QtWidgets import QToolButton
 
-    left(window).remove_project()
+    panel = left(window)
 
-    assert len(window.session.projects) == 0
-    assert folder.is_dir()
+    assert panel.findChildren(QToolButton) == []
+    for said_elsewhere in ("add_project", "remove_project", "set_folder"):
+        assert not hasattr(panel, said_elsewhere), said_elsewhere
 
 
 # --- inputs ----------------------------------------------------------------

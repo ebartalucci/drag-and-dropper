@@ -392,13 +392,19 @@ class Projects:
         return len(self.projects)
 
     def ordered(self) -> list[Project]:
-        """Running first, then by deadline, then by what was touched last."""
+        """
+        Running first, then by deadline, then by when it was started.
+
+        Nothing here looks at `updated`: opening a project writes it back,
+        and a list that reordered itself under the last click is a list one
+        cannot learn the shape of.
+        """
         def key(project: Project):
             days = project.days_until()
             return (
                 ORDER.get(project.status, len(ORDER)),
                 days if days is not None else 10 ** 6,
-                -project.updated,
+                project.created,
             )
         return sorted(self.projects, key=key)
 

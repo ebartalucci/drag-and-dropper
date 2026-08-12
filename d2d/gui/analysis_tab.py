@@ -40,7 +40,6 @@ from PyQt5.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -85,16 +84,34 @@ NOT_READ = "⟨read⟩ "        # marks a run the folder holds but nothing has r
 NOTHING = "(none)"
 
 
+def _under(folder, root) -> bool:
+    """Whether `folder` is `root` itself or something inside it."""
+    folder = Path(folder).expanduser().resolve()
+    root = Path(root).expanduser().resolve()
+    return folder == root or root in folder.parents
+
+
 # --------------------------------------------------------------------- left
 
 
 class ProjectPanel(QWidget):
-    """The projects, the folder of one in use, and the runs it holds."""
+    """
+    The projects, the folder of one in use, and the runs it holds.
+
+    Which project is being worked on, not what the projects are: starting one,
+    dropping one and saying which folders it is in all belong to the Lab deck,
+    the one place a project is said. Doing any of it in two places is how two
+    of the same project get started, or how a project quietly ends up pointing
+    somewhere else than the deck says it does.
+    """
 
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
         self.session = session
         self.dialog: LoadRunDialog | None = None
+        # what the tree is rooted at while no project is chosen; a project
+        # roots it at its own folder instead
+        self._loose_root: Path | None = None
 
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self._project_box())
@@ -116,35 +133,15 @@ class ProjectPanel(QWidget):
     def _project_box(self) -> QGroupBox:
         box = QGroupBox("Projects")
 
+        # What a project is - its folders as much as its name - is said on the
+        # Lab deck and nowhere else: this tab chooses among the projects there
+        # are and works in the folders they already have.
         self.projects = QComboBox()
-        self.projects.setToolTip("the project being worked on")
+        self.projects.setToolTip(
+            "the project being worked on - the same one the Lab deck and the "
+            "Inputs tab are on"
+        )
         self.projects.currentIndexChanged.connect(self._on_project_chosen)
-
-        add = QToolButton()
-        add.setText("+")
-        add.setToolTip("start a project on a folder")
-        add.clicked.connect(self.add_project)
-
-        remove = QToolButton()
-        remove.setText("−")
-        remove.setToolTip(
-            "take this project off the list; nothing in its folder is touched"
-        )
-        remove.clicked.connect(self.remove_project)
-
-        folder = QToolButton()
-        folder.setText("…")
-        folder.setToolTip(
-            "point this project at another main folder; the Lab deck is "
-            "where the rest of its folders are added"
-        )
-        folder.clicked.connect(self.set_folder)
-
-        row = QHBoxLayout()
-        row.addWidget(self.projects, 1)
-        row.addWidget(add)
-        row.addWidget(remove)
-        row.addWidget(folder)
 
         # A project holds as many folders as its work is scattered over (see
         # `d2d.projects`); this offers the others, and stays out of the way
@@ -173,7 +170,10 @@ class ProjectPanel(QWidget):
         self.where.setStyleSheet("color:#555")
 
         whole = QPushButton("Whole project")
-        whole.setToolTip("work in the project folder itself again")
+        whole.setToolTip(
+            "work in the folder at the top of the tree again - the project's "
+            "own folder, or the folder in use when there is no project"
+        )
         whole.clicked.connect(self._use_project_folder)
 
         bottom = QHBoxLayout()
@@ -181,7 +181,7 @@ class ProjectPanel(QWidget):
         bottom.addWidget(whole)
 
         layout = QVBoxLayout(box)
-        layout.addLayout(row)
+        layout.addWidget(self.projects)
         layout.addWidget(self.folders)
         layout.addWidget(self.tree, 1)
         layout.addLayout(bottom)
@@ -283,73 +283,14 @@ class ProjectPanel(QWidget):
         project = self.session.projects.get(self.projects.currentData())
         if project is not None and project.path is None:
             self.session.message.emit(
-                f"{project.name} has no folder yet: '…' points it at one"
+                f"{project.name} has no folder yet: the Lab deck gives it one"
             )
         self.session.use(project)
         self._show_folder()
 
-    def add_project(self) -> None:
-        """Start a project on a folder, named after it unless renamed."""
-        folder = QFileDialog.getExistingDirectory(
-            self, "The folder this project lives in",
-            str(self.session.project_dir),
-        )
-        if not folder:
-            return
-
-        name, said = QInputDialog.getText(
-            self, "New project", "What is it called?",
-            text=Path(folder).name,
-        )
-        if not said:
-            return
-
-        project = self.session.projects.add(name.strip(), folder)
-        self.session.use(project)
-        self.session.message.emit(f"project {project.name}: {folder}")
-
-    def remove_project(self) -> None:
-        project = self.session.projects.get(self.projects.currentData())
-        if project is None:
-            return
-        answer = QMessageBox.question(
-            self, "Remove this project",
-            f"Take {project.name or 'this project'} off the list?\n\n"
-            f"Nothing in its folder is touched.",
-        )
-        if answer != QMessageBox.Yes:
-            return
-
-        self.session.projects.remove(project)
-        self.session.use(next(iter(self.session.projects), None))
-
-    def set_folder(self) -> None:
-        """
-        Point the project in use at a folder, or at another one.
-
-        Its main folder: the others it is in are left where they are, and are
-        added and dropped on the Lab deck, which is where a project is said.
-        """
-        project = self.session.projects.get(self.projects.currentData())
-        if project is None:
-            QMessageBox.information(
-                self, "No project", "Choose a project first, or start one."
-            )
-            return
-
-        folder = QFileDialog.getExistingDirectory(
-            self, "The folder this project lives in",
-            str(project.path or self.session.project_dir),
-        )
-        if not folder:
-            return
-        project.path = Path(folder)
-        self.session.save_project(project)
-        self.session.use(project)
-
     def _use_project_folder(self) -> None:
-        """Out of a subfolder, back to the project folder it is under."""
-        root = self._root()
+        """Out of a subfolder, back to the folder at the top of the tree."""
+        root = self._root() or self._loose_root
         if root is not None:
             self.session.use(self.session.project, root)
 
@@ -358,6 +299,26 @@ class ProjectPanel(QWidget):
         project = self.session.project
         return None if project is None \
             else project.root_of(self.session.project_dir)
+
+    def _tree_root(self) -> Path:
+        """
+        The folder the tree is rooted at.
+
+        A project roots it at the folder of it being worked in; with no
+        project there is nothing to root at but the folder in use, and that
+        one is held on to while the work goes into its subfolders, the same
+        way a project's folder is - narrowing should not put the rest of the
+        folder out of reach with no way back.
+        """
+        root = self._root()
+        if root is not None:
+            self._loose_root = None
+            return Path(root)
+
+        folder = self.session.project_dir
+        if self._loose_root is None or not _under(folder, self._loose_root):
+            self._loose_root = folder
+        return self._loose_root
 
     def _on_subfolder_chosen(self, index) -> None:
         path = Path(self.model.filePath(index))
@@ -369,8 +330,15 @@ class ProjectPanel(QWidget):
         self._show_folder()
 
     def _show_folder(self) -> None:
-        """Root the tree at the project and say which folder is being read."""
-        root = self._root()
+        """
+        Root the tree at the project and say which folder is being read.
+
+        With no project chosen the tree is rooted at the folder in use, the
+        way the Inputs tab roots it: the runs on the right are that folder's
+        runs whether or not a project has been said, and a blank tree next to
+        them only makes it look as though there is nothing there.
+        """
+        root = self._tree_root()
 
         if root is not None and Path(root).is_dir():
             self.model.setRootPath(str(root))
@@ -388,17 +356,19 @@ class ProjectPanel(QWidget):
 
         A project's own folder is 'the project folder' - saying its path over
         four lines tells nobody anything - and a subfolder is named from the
-        project down, which is what one wants to see.
+        project down, which is what one wants to see. With no project it is
+        the folder itself that is named, as the Inputs tab names it.
         """
         folder = self.session.project_dir
-        root = self._root()
-        if root is None:
-            return folder.name or str(folder)
+        root = self._tree_root()
         try:
             inside = folder.relative_to(Path(root).expanduser().resolve())
         except ValueError:
             return str(folder)
-        return "the project folder" if str(inside) == "." else str(inside)
+        if str(inside) != ".":
+            return str(inside)
+        return "the project folder" if self._root() is not None \
+            else (folder.name or str(folder))
 
     # ------------------------------------------------------------------ runs
 
