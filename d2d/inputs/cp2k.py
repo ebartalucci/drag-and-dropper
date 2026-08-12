@@ -304,6 +304,9 @@ class Input:
         self.files = files              # name as included -> File
         self.warnings = list(warnings or [])
         self.folder = folder            # where it was read from
+        # the include texts a caller handed over, kept so that the includes
+        # can be followed again when what names one changes
+        self._supplied: dict = {}
 
     # ------------------------------------------------------------- reading
 
@@ -363,6 +366,7 @@ class Input:
 
         deck = cls(main=name, files={}, warnings=warnings, folder=folder)
         deck.files[name] = _parse_file(text, name)
+        deck._supplied = supplied
 
         if follow_includes:
             deck._follow(name, supplied, depth=0)
@@ -401,7 +405,85 @@ class Input:
     def copy(self) -> "Input":
         clone = Input(self.main, {n: f.copy() for n, f in self.files.items()},
                       list(self.warnings), self.folder)
+        clone._supplied = dict(self._supplied)
         return clone
+
+    # ------------------------------------------------------------- includes
+
+    def includes(self) -> dict:
+        """
+        What the deck includes, by the name it asks for it under.
+
+        {'motion-md-npt.inc': the @include that names it}, with variables
+        expanded - '@include ${MOTION_FILE}' comes back under the file it
+        currently names, because that is the file the deck is asking for.
+        """
+        variables = self.variables()
+        found = {}
+        for file in self.files.values():
+            for node in _directives(file.root, "INCLUDE"):
+                target = _unquote(expand(node.rest.strip(), variables))
+                if target:
+                    found.setdefault(target, node)
+        return found
+
+    def refollow(self) -> None:
+        """
+        Read the includes again, after something that names one changed.
+
+        An @include is followed once, when the deck is read, and what it
+        names can be a variable: '@include ${MOTION_FILE}'. Change that
+        variable and the deck would otherwise go on holding the file it first
+        read - reporting a &MOTION it no longer has, and writing the old file
+        into the run folder under a name the deck no longer asks for, which
+        is a run folder whose include is missing.
+        """
+        self.files = {self.main: self.files[self.main]}
+        self._follow(self.main, self._supplied, depth=0)
+        # a deck refollowed several times would otherwise collect the same
+        # 'cannot find' line once per attempt
+        self.warnings = list(dict.fromkeys(self.warnings))
+
+    def replace_include(self, name: str, source) -> str:
+        """
+        Point an @include at another file, and read that one instead.
+
+        The deck's own way of swapping a piece out, for a deck that keeps its
+        pieces in .inc files: one that has its &MOTION in 'motion-md-npt.inc'
+        becomes a geometry optimisation by including 'motion-geoopt.inc', and
+        the run folder gets that file, under that name, beside the deck.
+
+        An include written as '@include ${MOTION_FILE}' has its variable set
+        rather than its line rewritten, because the variable is how that deck
+        says which file it wants - and a deck varied over four motion files
+        is then varied the way any other variable is.
+
+        Returns the name the deck now includes.
+        """
+        node = self.includes().get(name) or self.includes().get(_key(name))
+        if node is None:
+            raise KeyError(f"{name} is not included by this deck; it includes "
+                           f"{', '.join(self.includes()) or 'nothing'}")
+
+        source = Path(str(source)).expanduser()
+        try:
+            text = source.read_text(errors="replace")
+        except OSError as exc:
+            raise InputError(f"{source}: {exc}") from None
+
+        # kept by name so that the file is found wherever it came from: a
+        # motion block picked out of somebody else's folder is still written
+        # into the run folder beside the deck that asks for it
+        self._supplied[_key(source.name)] = text
+
+        wanted = _referenced(node.rest)
+        if len(wanted) == 1 and _unquote(node.rest.strip()) == f"${{{wanted[0]}}}":
+            self.set_variable(wanted[0], source.name)
+        else:
+            node.rest = source.name
+            node.edited = True
+            self.refollow()
+        return source.name
 
     # ------------------------------------------------------------- walking
 
@@ -553,6 +635,63 @@ class Input:
             parent.set_param(param)
         return Occurrence(parent, tuple(step[0].upper() for step in steps), file)
 
+    def graft(self, path, other: "Input", from_path=None) -> Occurrence:
+        """
+        Put a section of another deck into this one, in place of its own.
+
+        How a deck is given a piece it does not have, out of one that does -
+        the &MOTION of a run that was optimised properly, the &XC of a
+        functional somebody settled on::
+
+            deck.graft("MOTION", Input.read("motion-geoopt.inc"))
+
+        The section comes across whole and written as it was written, and
+        replaces whatever this deck had at `path`, in the file that had it -
+        so a deck keeping its motion in an .inc keeps it there. A deck with
+        nothing at `path` has it made, the way `add_section` would.
+
+        `other` is any deck or fragment: an .inp, or the .inc a piece is kept
+        in on its own. `from_path` says where to take it from when the two
+        decks keep it in different places.
+
+        Nothing here knows what a &MOTION is. This is the one operation 'use
+        the settings from over there' needs, and what is worth taking is the
+        caller's to say.
+        """
+        steps = _steps(path)
+        if not steps:
+            raise InputError("graft needs a path")
+
+        wanted = from_path or path
+        found = [o for o in other.find(wanted) if isinstance(o.node, Section)]
+        if not found:
+            raise InputError(f"there is no {wanted} in {other.main} to take")
+        _one(found, wanted)
+
+        taken = _copy_section(found[0].node)
+        name, param = steps[-1]
+        if taken.name.upper() != name.upper():
+            taken.name = name
+            taken.edited = True
+            taken.end_raw = f"{taken.indent}&END {name}"
+        if param:
+            taken.set_param(param)
+
+        here = [o for o in self.find(path) if isinstance(o.node, Section)]
+        if here:
+            _one(here, path)
+            for file in self.files.values():
+                parent, at = _parent_of(file.root, here[0].node)
+                if parent is not None:
+                    taken.origin = file.name
+                    parent.children[at] = taken
+                    return Occurrence(taken, _upper(steps), file)
+
+        parent, file = self._reach(steps[:-1])
+        taken.origin = file.name
+        parent.children.append(taken)
+        return Occurrence(taken, _upper(steps), file)
+
     def remove(self, path) -> int:
         """
         Take out everything at a path, and say how much came out.
@@ -651,17 +790,37 @@ class Input:
         new one - '@SET WFN_FILE ${WFN_FILE}' inside a &FORCE_EVAL is the
         usual way of scoping it - so changing the first is what makes the
         later ones follow.
+
+        A variable that names an @include has the includes read again after
+        it, so that a deck pointed at another piece is holding that piece
+        rather than the one it was read with.
         """
+        names_include = self._names_an_include(name)
+
         for node, _path, _file, _chain in self.walk():
             if (isinstance(node, Directive) and node.name == "SET"
                     and node.variable.upper() == name.upper()):
                 node.set_value(value)
-                return
+                break
+        else:
+            root = self.files[self.main].root
+            node = Directive(name="SET", rest=f"{name} {value}",
+                             origin=self.main)
+            node.edited = True
+            root.children.insert(_after_leading_sets(root), node)
 
-        root = self.files[self.main].root
-        node = Directive(name="SET", rest=f"{name} {value}", origin=self.main)
-        node.edited = True
-        root.children.insert(_after_leading_sets(root), node)
+        if names_include:
+            self.refollow()
+
+    def _names_an_include(self, name: str) -> bool:
+        """Whether an @include asks for this variable."""
+        wanted = name.upper()
+        for file in self.files.values():
+            for node in _directives(file.root, "INCLUDE"):
+                if any(asked.upper() == wanted
+                       for asked in _referenced(node.rest)):
+                    return True
+        return False
 
     def free_variables(self) -> list[str]:
         """
@@ -972,6 +1131,23 @@ def _copy_section(section: Section) -> Section:
     clone.end_raw = section.end_raw
     clone.children = [_copy_node(child) for child in section.children]
     return clone
+
+
+def _parent_of(section: Section, target) -> tuple:
+    """The section holding `target`, and where in it; (None, -1) when not in."""
+    for index, child in enumerate(section.children):
+        if child is target:
+            return section, index
+        if isinstance(child, Section):
+            parent, at = _parent_of(child, target)
+            if parent is not None:
+                return parent, at
+    return None, -1
+
+
+def _upper(steps) -> tuple:
+    """A parsed path as `Occurrence` holds one."""
+    return tuple(name for name, _param in steps)
 
 
 def _copy_node(node: Node) -> Node:
