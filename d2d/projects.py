@@ -1,7 +1,7 @@
 """
 Projects: what is being worked on, where it lives, and where it got to.
 
-A project is a name, a folder, and everything one keeps in one's head about
+A project is a name, its folders, and everything one keeps in one's head about
 it: the status, the one thing to do next, what it is waiting on, the deadline,
 the code and the environment, the jobs running, the checks to make, and a log.
 Nothing here is a core data structure - none of it comes out of a calculation
@@ -10,15 +10,25 @@ numpy::
 
     projects = Projects()
     project = projects.add("CO2 reduction", "runs/co2rr")
+    project.paths.append(Path("scratch/co2rr-restarts"))
     project.next_action = "re-run the stalled surfaces with dispersion"
     projects.save_one(project)
+
+Folders
+-------
+A project has as many folders as the work is scattered over
+(``project.paths``): a scratch tree, an archive, a share someone else fills.
+The first of them is the main one - ``project.path`` - and it is the one the
+window opens on and the one the project writes itself into; the rest are as
+much the project as it is, so a folder under any of them is recognised as
+this project's (`Projects.by_path`) and a search looks through all of them.
 
 Where it is kept
 ----------------
 The list of projects is central, in ``~/.d2d/projects.json``: that is the one
 thing that has to be found without knowing where anything is, and it is what
 survives closing the window. What is *about* a project is written a second
-time into the project's own folder, ``<project>/.d2d/project.json``, so that
+time into the project's main folder, ``<project>/.d2d/project.json``, so that
 it travels with the run - a folder copied to another machine arrives with its
 log and its checklist. The two are read back and the newer one wins, which is
 what one wants when a folder has been worked on somewhere else.
@@ -87,7 +97,9 @@ class Project:
     """One thing being worked on."""
 
     name: str = ""
-    path: Path | None = None
+    # every folder this project is spread over, the first of them the main
+    # one; empty for a project that has none here
+    paths: list[Path] = field(default_factory=list)
     id: str = field(default_factory=uid)
 
     status: str = "Planning"
@@ -96,7 +108,6 @@ class Project:
     waiting: str = ""              # what it is blocked on, if anything
     deadline: str = ""             # 'YYYY-MM-DD', empty for none
     software: str = ""             # code, functional, environment
-    data: str = ""                 # where the data is, machine:path
 
     jobs: list = field(default_factory=list)
     batches: list = field(default_factory=list)
@@ -124,6 +135,64 @@ class Project:
 
     def touch(self) -> None:
         self.updated = now()
+
+    @property
+    def path(self) -> Path | None:
+        """
+        The main folder: the first one, None when the project has none.
+
+        The one the window opens on and the one the project writes itself
+        into. Setting it swaps the main folder for another and leaves the
+        rest alone; setting it to None says the project has no folder here.
+        """
+        return self.paths[0] if self.paths else None
+
+    @path.setter
+    def path(self, folder) -> None:
+        if folder is None:
+            self.paths = []
+        elif self.paths:
+            self.paths[0] = Path(folder).expanduser()
+        else:
+            self.paths = [Path(folder).expanduser()]
+
+    def add_path(self, folder) -> Path | None:
+        """
+        Another folder of this project, unless it is already one of them.
+
+        Hands back the folder that was added, None when it was there already
+        - the same tree twice would be the same runs found twice.
+        """
+        folder = Path(folder).expanduser()
+        if any(Path(known) == folder for known in self.paths):
+            return None
+        self.paths.append(folder)
+        self.touch()
+        return folder
+
+    def make_main(self, folder) -> None:
+        """Work on this folder first: it becomes `path`, the others follow."""
+        folder = Path(folder).expanduser()
+        rest = [known for known in self.paths if Path(known) != folder]
+        if len(rest) != len(self.paths):
+            self.paths = [folder] + rest
+            self.touch()
+
+    def root_of(self, folder) -> Path | None:
+        """
+        Which of this project's folders a folder is in, the main one for none.
+
+        A project spread over a scratch tree and an archive is worked in
+        whichever of them what is being read sits under: that is the folder a
+        window roots its tree at, and the one 'the project folder' means
+        while it is being read.
+        """
+        folder = Path(folder).expanduser().resolve()
+        for path in self.paths:
+            root = Path(path).expanduser().resolve()
+            if folder == root or root in folder.parents:
+                return Path(path)
+        return self.path
 
     @property
     def folder(self) -> Path | None:
@@ -179,8 +248,8 @@ class Project:
         if not query:
             return True
         haystack = " ".join(
-            [self.name, self.next_action, self.software, self.data,
-             self.waiting, str(self.path or "")]
+            [self.name, self.next_action, self.software, self.waiting]
+            + [str(path) for path in self.paths]
             + [todo.get("text", "") for todo in self.todos]
             + [job.get("desc", "") for job in self.jobs]
             + [batch.get("name", "") for batch in self.batches]
@@ -208,7 +277,6 @@ class Project:
             "waiting": self.waiting,
             "deadline": self.deadline,
             "software": self.software,
-            "data": self.data,
             "jobs": self.jobs,
             "batches": self.batches,
             "todos": self.todos,
@@ -219,7 +287,10 @@ class Project:
             "updated": self.updated,
         })
         if with_path:
+            # 'path' as well as 'paths': a file written here is read by
+            # anything that only ever knew about the one folder
             record["path"] = None if self.path is None else str(self.path)
+            record["paths"] = [str(path) for path in self.paths]
         return record
 
     @classmethod
@@ -228,13 +299,12 @@ class Project:
         record = dict(record)
         known = {
             "id", "name", "status", "priority", "next", "waiting", "deadline",
-            "software", "data", "jobs", "batches", "todos", "notes",
-            "remotes", "send", "created", "updated", "path",
+            "software", "jobs", "batches", "todos", "notes",
+            "remotes", "send", "created", "updated", "path", "paths",
         }
-        path = record.get("path")
         return cls(
             name=record.get("name", "") or "",
-            path=Path(path).expanduser() if path else None,
+            paths=_paths(record),
             id=record.get("id") or uid(),
             status=record.get("status") or "Planning",
             priority=record.get("priority") or "Medium",
@@ -242,7 +312,6 @@ class Project:
             waiting=record.get("waiting", "") or "",
             deadline=record.get("deadline", "") or "",
             software=record.get("software", "") or "",
-            data=record.get("data", "") or "",
             jobs=list(record.get("jobs") or []),
             batches=list(record.get("batches") or []),
             todos=list(record.get("todos") or []),
@@ -308,9 +377,11 @@ class Projects:
             project = Project.from_dict(entry)
             local = _read(project.folder / META) if project.folder else None
             if local and float(local.get("updated") or 0) > project.updated:
-                kept = project.path
+                # the folder's own copy says nothing about where it is - the
+                # list is what knows that, and it keeps knowing it
+                kept = project.paths
                 project = Project.from_dict(local)
-                project.path = kept
+                project.paths = kept
             self.projects.append(project)
         return self
 
@@ -335,15 +406,22 @@ class Projects:
         return next((p for p in self.projects if p.id == project_id), None)
 
     def by_path(self, path) -> Project | None:
-        """The project a folder belongs to, itself or one of its parents."""
+        """
+        The project a folder belongs to, itself or one of its parents.
+
+        Any of a project's folders will do: they are all it, so a run sitting
+        under the scratch tree is found as readily as one under the main one.
+        The innermost folder wins, which is what a project inside another
+        project's tree needs.
+        """
         path = Path(path).expanduser().resolve()
         best, deepest = None, -1
         for project in self.projects:
-            if project.path is None:
-                continue
-            root = Path(project.path).expanduser().resolve()
-            if (path == root or root in path.parents) and len(root.parts) > deepest:
-                best, deepest = project, len(root.parts)
+            for folder in project.paths:
+                root = Path(folder).expanduser().resolve()
+                if (path == root or root in path.parents) \
+                        and len(root.parts) > deepest:
+                    best, deepest = project, len(root.parts)
         return best
 
     # ------------------------------------------------------------- changing
@@ -351,7 +429,8 @@ class Projects:
     def add(self, name: str = "", path=None) -> Project:
         """Start a project, named after its folder when it is not named."""
         path = Path(path).expanduser() if path else None
-        project = Project(name=name or (path.name if path else ""), path=path)
+        project = Project(name=name or (path.name if path else ""),
+                          paths=[path] if path else [])
         self.projects.append(project)
         self.save_one(project)
         return project
@@ -475,6 +554,28 @@ class Projects:
         command_id = command if isinstance(command, str) else command.id
         self.commands = [c for c in self.commands if c.id != command_id]
         self.save()
+
+
+def _paths(record: dict) -> list[Path]:
+    """
+    The folders a record says the project is in.
+
+    'paths' is what is written now; 'path' is what was written when a project
+    had one folder, and what the Lab Deck page's own exports hold, so a file
+    with only that is read as a project with one folder rather than none.
+    """
+    written = record.get("paths")
+    if not isinstance(written, list):
+        written = [record.get("path")]
+
+    folders: list[Path] = []
+    for entry in written:
+        if not entry:
+            continue
+        folder = Path(str(entry)).expanduser()
+        if folder not in folders:
+            folders.append(folder)
+    return folders
 
 
 def _count(value) -> int:

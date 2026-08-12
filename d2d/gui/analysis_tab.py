@@ -63,6 +63,7 @@ from . import web
 from .analyses import ANALYSES, NoOptions, slot_name, takes
 from .load_dialog import LoadRunDialog
 from .session import Session
+from .widgets import FolderChooser
 
 MAX_PANELS = 4
 FORMATS = {
@@ -131,7 +132,10 @@ class ProjectPanel(QWidget):
 
         folder = QToolButton()
         folder.setText("…")
-        folder.setToolTip("point this project at another folder")
+        folder.setToolTip(
+            "point this project at another main folder; the Lab deck is "
+            "where the rest of its folders are added"
+        )
         folder.clicked.connect(self.set_folder)
 
         row = QHBoxLayout()
@@ -139,6 +143,13 @@ class ProjectPanel(QWidget):
         row.addWidget(add)
         row.addWidget(remove)
         row.addWidget(folder)
+
+        # A project holds as many folders as its work is scattered over (see
+        # `d2d.projects`); this offers the others, and stays out of the way
+        # of a project that has the one.
+        self.folders = FolderChooser()
+        self.folders.chosen.connect(
+            lambda folder: self.session.use(self.session.project, folder))
 
         self.model = QFileSystemModel()
         self.model.setFilter(QDir.Dirs | QDir.NoDotAndDotDot)
@@ -169,6 +180,7 @@ class ProjectPanel(QWidget):
 
         layout = QVBoxLayout(box)
         layout.addLayout(row)
+        layout.addWidget(self.folders)
         layout.addWidget(self.tree, 1)
         layout.addLayout(bottom)
         return box
@@ -250,7 +262,12 @@ class ProjectPanel(QWidget):
         self.projects.setCurrentIndex(max(index, 0))
         self.projects.blockSignals(False)
 
+        self._refresh_folders()
         self._show_folder()
+
+    def _refresh_folders(self) -> None:
+        """Offer this project's folders, when there is more than one to offer."""
+        self.folders.show_folders(self.session.project, self._root())
 
     def _on_project_chosen(self, _index: int) -> None:
         project = self.session.projects.get(self.projects.currentData())
@@ -297,7 +314,12 @@ class ProjectPanel(QWidget):
         self.session.use(next(iter(self.session.projects), None))
 
     def set_folder(self) -> None:
-        """Point the project in use at a folder, or at another one."""
+        """
+        Point the project in use at a folder, or at another one.
+
+        Its main folder: the others it is in are left where they are, and are
+        added and dropped on the Lab deck, which is where a project is said.
+        """
         project = self.session.projects.get(self.projects.currentData())
         if project is None:
             QMessageBox.information(
@@ -316,9 +338,16 @@ class ProjectPanel(QWidget):
         self.session.use(project)
 
     def _use_project_folder(self) -> None:
+        """Out of a subfolder, back to the project folder it is under."""
+        root = self._root()
+        if root is not None:
+            self.session.use(self.session.project, root)
+
+    def _root(self) -> Path | None:
+        """Which of the project's folders is being worked in."""
         project = self.session.project
-        if project is not None and project.path is not None:
-            self.session.use(project, project.path)
+        return None if project is None \
+            else project.root_of(self.session.project_dir)
 
     def _on_subfolder_chosen(self, index) -> None:
         path = Path(self.model.filePath(index))
@@ -326,12 +355,12 @@ class ProjectPanel(QWidget):
             self.session.use(self.session.project, path)
 
     def _on_folder_changed(self, _folder) -> None:
+        self._refresh_folders()
         self._show_folder()
 
     def _show_folder(self) -> None:
         """Root the tree at the project and say which folder is being read."""
-        project = self.session.project
-        root = project.path if project is not None else None
+        root = self._root()
 
         if root is not None and Path(root).is_dir():
             self.model.setRootPath(str(root))
@@ -352,7 +381,7 @@ class ProjectPanel(QWidget):
         project down, which is what one wants to see.
         """
         folder = self.session.project_dir
-        root = self.session.project.path if self.session.project else None
+        root = self._root()
         if root is None:
             return folder.name or str(folder)
         try:

@@ -81,13 +81,61 @@ def test_the_central_copy_wins_when_the_folder_is_behind(projects, tmp_path):
 def test_a_project_without_a_folder_is_kept_centrally(projects):
     """One imported from the page, or one whose data sits on a cluster."""
     project = projects.add("on the cluster")
-    project.data = "HPC:/scratch/$USER/thing"
+    project.next_action = "pull the last batch down"
     projects.save_one(project)
 
     again = Projects(projects.registry)
 
     assert again.projects[0].path is None
-    assert again.projects[0].data == "HPC:/scratch/$USER/thing"
+    assert again.projects[0].paths == []
+    assert again.projects[0].next_action == "pull the last batch down"
+
+
+def test_a_project_holds_as_many_folders_as_the_work_is_in(projects, tmp_path):
+    """Scratch, archive, someone else's share: all of them are the project."""
+    project = projects.add("npt", tmp_path / "runs")
+    project.add_path(tmp_path / "scratch")
+    project.add_path(tmp_path / "archive")
+    projects.save_one(project)
+
+    again = Projects(projects.registry).projects[0]
+
+    assert again.paths == [tmp_path / "runs", tmp_path / "scratch",
+                           tmp_path / "archive"]
+    assert again.path == tmp_path / "runs", "the first is the main one"
+
+
+def test_the_same_folder_is_not_added_twice(projects, tmp_path):
+    project = projects.add("npt", tmp_path / "runs")
+
+    assert project.add_path(tmp_path / "scratch") == tmp_path / "scratch"
+    assert project.add_path(tmp_path / "runs") is None
+    assert project.paths == [tmp_path / "runs", tmp_path / "scratch"]
+
+
+def test_another_folder_can_be_made_the_main_one(projects, tmp_path):
+    """The main folder is what the window opens on, so it can be moved."""
+    project = projects.add("npt", tmp_path / "runs")
+    project.add_path(tmp_path / "scratch")
+
+    project.make_main(tmp_path / "scratch")
+
+    assert project.path == tmp_path / "scratch"
+    assert project.paths == [tmp_path / "scratch", tmp_path / "runs"]
+
+
+def test_a_project_written_before_folders_were_a_list_is_read(projects,
+                                                              tmp_path):
+    """A registry from when a project had one folder, and the page's exports."""
+    projects.registry.parent.mkdir(parents=True, exist_ok=True)
+    projects.registry.write_text(json.dumps({
+        "projects": [{"id": "x1", "name": "npt", "path": str(tmp_path / "runs")}],
+    }))
+
+    project = Projects(projects.registry).projects[0]
+
+    assert project.paths == [tmp_path / "runs"]
+    assert project.path == tmp_path / "runs"
 
 
 def test_removing_a_project_leaves_its_folder_alone(projects, tmp_path):
@@ -110,6 +158,13 @@ def test_a_folder_is_matched_to_the_project_it_belongs_to(projects, tmp_path):
     assert projects.by_path(tmp_path / "other") is outer
     assert projects.by_path(tmp_path / "runs" / "npt" / "01") is inner
     assert projects.by_path("/nowhere/at/all") is None
+
+
+def test_any_of_a_project_folders_finds_it(projects, tmp_path):
+    project = projects.add("npt", tmp_path / "runs")
+    project.add_path(tmp_path / "scratch")
+
+    assert projects.by_path(tmp_path / "scratch" / "restart-4") is project
 
 
 def test_the_deck_is_exported_and_read_back(projects, tmp_path):

@@ -450,24 +450,33 @@ structure it needs.
 
 ## Projects: `d2d/projects.py`
 What is being worked on, where it lives, and where it got to. A project is a
-name, a folder, and everything one keeps in one's head about it: the status,
-the one thing to do next, what it is blocked on, the deadline, the code and
-the environment, the jobs running, the checks to make, and a log. None of it
-comes out of a calculation, so it lives beside the core data structures rather
-than among them, and it needs neither Qt nor numpy:
+name, its folders, and everything one keeps in one's head about it: the
+status, the one thing to do next, what it is blocked on, the deadline, the
+code and the environment, the jobs running, the checks to make, and a log.
+None of it comes out of a calculation, so it lives beside the core data
+structures rather than among them, and it needs neither Qt nor numpy:
 
     from d2d.projects import Projects
 
     projects = Projects()
     project = projects.add("CO2 reduction", "runs/co2rr")
+    project.add_path("/scratch/$USER/co2rr-restarts")
     project.next_action = "re-run the stalled surfaces with dispersion"
     project.log("(211) freq job died — likely out of memory")
     projects.save_one(project)
 
+**Its folders.** As many as the work is scattered over (`project.paths`): a
+scratch tree, an archive, a share someone else fills. The first is the main
+one (`project.path`) — what the window opens on, and where the project writes
+itself — and `project.make_main(folder)` moves that. The rest are as much the
+project as it is: a folder under any of them is recognised as this project's
+(`Projects.by_path`), `project.root_of(folder)` says which one something is
+being read under, and a search looks through all of them.
+
 **Where it is kept.** The list is central, in `~/.d2d/projects.json` — that is
 the one thing that has to be found without knowing where anything is, and it
 is what survives closing the window. What is *about* a project is written a
-second time into the project's own folder, `<project>/.d2d/project.json`, so
+second time into the project's main folder, `<project>/.d2d/project.json`, so
 that it travels with the run: a folder copied to another machine arrives with
 its log and its checklist. Both are read back and the newer one wins, which is
 what one wants when a folder has been worked on somewhere else. A project need
@@ -500,12 +509,15 @@ failed, how many things are waiting to be checked, and the next deadline. Then
 a search box, a chip per status with its count, and a card per project — the
 name, the status, the priority, the one thing to do next, a progress bar for a
 high-throughput campaign, and a line of small print (deadline, jobs running
-and failed, things to check, whether it is blocked, where the data is).
+and failed, things to check, whether it is blocked, its main folder and how
+many others it has).
 
-Clicking a card opens the project: status, priority, next action (`✓ Mark
-done` logs it and clears the field for the next one), deadline, what it is
-waiting on, the software and environment, where the data is, and the folder
-the Analysis tab reads. Below that, four lists that grow a row at a time —
+Clicking a card anywhere opens the project (a double click too): status,
+priority, next action (`✓ Mark done` logs it and clears the field for the next
+one), deadline, what it is waiting on, the software and environment, and
+**project folders** — `+ Folder` adds one, `↑` makes one the main folder, `✕`
+takes one off, and `Sync…` brings data down off a cluster into them. Below
+that, four lists that grow a row at a time —
 **jobs** (what it is, machine, job ID, state), **campaigns** for
 high-throughput work (counts by state rather than a row per job, with a bar),
 **to do / to check**, and a timestamped **log**.
@@ -522,7 +534,9 @@ The projects on the left, what one makes of them on the right.
 
 *On the left*: the project being worked on (`+` starts one on a folder, `−`
 takes one off the list without touching its folder, `…` points it at another
-folder), a tree of its subfolders — one folder per run is the usual way to
+main folder), which of its folders to work in — a menu that appears only for a
+project that is in more than one, the rest being added on the Lab deck — a
+tree of that folder's subfolders — one folder per run is the usual way to
 work, and clicking one reads that folder rather than the whole project — and
 what that folder holds. Runs already read and runs the folder merely looks
 like it holds are one list, the second marked `⟨read⟩`; double-clicking one

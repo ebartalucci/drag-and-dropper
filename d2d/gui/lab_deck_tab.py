@@ -240,6 +240,13 @@ class ProjectCard(QFrame):
         layout.addWidget(self._meta(project, counts))
         layout.addStretch(1)
 
+        # The whole card opens the project, so nothing on it takes a click of
+        # its own: a QLabel swallows the press it is given (it may be holding
+        # a link), which is what made the card openable only in the gaps
+        # between its lines.
+        for child in self.findChildren(QWidget):
+            child.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
     def _meta(self, project: Project, counts: dict) -> QLabel:
         """The line of small print: when, how many, what is blocking it."""
         parts = []
@@ -260,8 +267,10 @@ class ProjectCard(QFrame):
         if project.waiting:
             parts.append(f"<span style='color:{AMBER}'>waiting</span>")
 
-        where = project.data or (str(project.path) if project.path else "")
-        if where:
+        if project.path is not None:
+            where = str(project.path)
+            if len(project.paths) > 1:
+                where += f" +{len(project.paths) - 1}"
             parts.append(f"<span style='color:#8494a1'>{where}</span>")
 
         label = QLabel(" · ".join(parts))
@@ -278,13 +287,28 @@ class ProjectCard(QFrame):
         if event.button() == Qt.LeftButton:
             self.opened.emit(self.project.id)
 
+    def mouseDoubleClickEvent(self, event):  # noqa: N802 (Qt name)
+        # A double click is two clicks, and the first has already asked for
+        # the project; asking again is harmless because the deck opens one
+        # window at a time (see `LabDeckTab.open_project`), and asking is
+        # what someone who double-clicked expects.
+        super().mouseDoubleClickEvent(event)
+        if event.button() == Qt.LeftButton:
+            self.opened.emit(self.project.id)
+
 
 # --- everything about one project ------------------------------------------
 
 
 class ProjectDialog(QDialog):
     """
-    One project, all of it: what it is, what is running, what to check, a log.
+    One project, all of it: what it is, where it is, what is running, what to
+    check, and a log.
+
+    Where it is, is a list: work ends up in a scratch tree, an archive and
+    whatever share it was handed over on, and all of them are the project
+    (see `d2d.projects`). The first is the main one, and the deck is where
+    they are added and dropped.
 
     Edits land in the Project as they are typed and are written when the
     dialog closes, which is the one moment it is worth touching the disk.
@@ -349,21 +373,7 @@ class ProjectDialog(QDialog):
         self.software.textChanged.connect(
             lambda text: self._set("software", text))
 
-        self.data = QLineEdit(project.data)
-        self.data.setPlaceholderText("e.g. HPC:/scratch/$USER/proj/run3")
-        self.data.textChanged.connect(lambda text: self._set("data", text))
-        sync = QPushButton("Sync…")
-        sync.setToolTip(
-            "bring this project's data down off a cluster, and set the rules "
-            "for what comes"
-        )
-        sync.clicked.connect(self._sync)
-
-        self.folder = QLineEdit(str(project.path) if project.path else "")
-        self.folder.setPlaceholderText("(the folder the Analysis tab reads)")
-        self.folder.editingFinished.connect(self._on_folder_typed)
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse)
+        self.folders = QVBoxLayout()
 
         self.jobs = QVBoxLayout()
         self.batches = QVBoxLayout()
@@ -377,7 +387,8 @@ class ProjectDialog(QDialog):
 
         body = QWidget()
         column = QVBoxLayout(body)
-        column.addLayout(self._what(done, clear_deadline, browse, sync))
+        column.addLayout(self._what(done, clear_deadline))
+        column.addWidget(self._where())
         column.addWidget(self._section("Jobs / simulations", self.jobs,
                                        "+ Job", self._add_job))
         column.addWidget(self._section(
@@ -408,6 +419,7 @@ class ProjectDialog(QDialog):
         layout.addWidget(scroll, 1)
         layout.addLayout(buttons)
 
+        self._refresh_folders()
         self._refresh_jobs()
         self._refresh_batches()
         self._refresh_todos()
@@ -415,7 +427,7 @@ class ProjectDialog(QDialog):
 
     # ------------------------------------------------------------------ ui
 
-    def _what(self, done, clear_deadline, browse, sync) -> QGridLayout:
+    def _what(self, done, clear_deadline) -> QGridLayout:
         grid = QGridLayout()
         grid.addWidget(QLabel("Name"), 0, 0)
         grid.addWidget(self.name, 0, 1, 1, 3)
@@ -442,18 +454,40 @@ class ProjectDialog(QDialog):
 
         grid.addWidget(QLabel("Software"), 4, 0)
         grid.addWidget(self.software, 4, 1, 1, 3)
-        grid.addWidget(QLabel("Data location"), 5, 0)
-        where_data = QHBoxLayout()
-        where_data.addWidget(self.data, 1)
-        where_data.addWidget(sync)
-        grid.addLayout(where_data, 5, 1, 1, 3)
-
-        grid.addWidget(QLabel("Project folder"), 6, 0)
-        where = QHBoxLayout()
-        where.addWidget(self.folder, 1)
-        where.addWidget(browse)
-        grid.addLayout(where, 6, 1, 1, 3)
         return grid
+
+    def _where(self) -> QWidget:
+        """
+        The folders this project is in, however many that is.
+
+        Work is scattered - a scratch tree, an archive, a share someone else
+        fills - and saying so here is better than one box that has to be
+        retyped. The first is the main one: what the window opens on, and
+        where the project writes itself.
+        """
+        box = QWidget()
+
+        heading = QLabel("<b>Project folders</b>")
+        add = QPushButton("+ Folder")
+        add.setToolTip("another folder this project's work is in")
+        add.clicked.connect(self._add_folder)
+        sync = QPushButton("Sync…")
+        sync.setToolTip(
+            "bring this project's data down off a cluster, and set the rules "
+            "for what comes"
+        )
+        sync.clicked.connect(self._sync)
+
+        top = QHBoxLayout()
+        top.addWidget(heading, 1)
+        top.addWidget(sync)
+        top.addWidget(add)
+
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.addLayout(top)
+        layout.addLayout(self.folders)
+        return box
 
     def _section(self, title: str, rows: QVBoxLayout, button: str,
                  add) -> QWidget:
@@ -500,18 +534,113 @@ class ProjectDialog(QDialog):
         self._set("deadline", "" if date == self.deadline.minimumDate()
                   else date.toString("yyyy-MM-dd"))
 
-    def _on_folder_typed(self) -> None:
-        text = self.folder.text().strip()
-        self._set("path", Path(text).expanduser() if text else None)
+    # -------------------------------------------------------------- folders
 
-    def _browse(self) -> None:
+    def _refresh_folders(self) -> None:
+        # A line edit hidden while it has the focus says it was edited, and
+        # these rows are about to go: what one said then would land on
+        # whichever folder took its place in the list.
+        for index in range(self.folders.count()):
+            widget = self.folders.itemAt(index).widget()
+            for line in (widget.findChildren(QLineEdit) if widget else []):
+                line.blockSignals(True)
+        self._clear(self.folders)
+        if not self.project.paths:
+            self.folders.addWidget(_faint(
+                "No folder yet. '+ Folder' says where this project's work is "
+                "- the first one is what the Analysis tab reads."
+            ))
+        for index, folder in enumerate(list(self.project.paths)):
+            self.folders.addWidget(self._folder_row(index, folder))
+
+    def _folder_row(self, index: int, folder: Path) -> QWidget:
+        row = QWidget()
+
+        where = QLineEdit(str(folder))
+        where.setPlaceholderText("the folder this project's work is in")
+        where.editingFinished.connect(
+            lambda: self._folder_typed(index, where.text()))
+
+        browse = QToolButton()
+        browse.setText("…")
+        browse.setToolTip("find it")
+        browse.clicked.connect(lambda: self._browse(index))
+
+        drop = QToolButton()
+        drop.setText("✕")
+        drop.setToolTip("this folder is not part of the project")
+        drop.clicked.connect(lambda: self._drop_folder(index))
+
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        if index == 0:
+            main = _pill("main", "#6d8a86")
+            main.setToolTip("what the window opens on, and where the project "
+                            "writes itself")
+            layout.addWidget(main)
+        else:
+            promote = QToolButton()
+            promote.setText("↑")
+            promote.setToolTip("make this the main folder")
+            promote.clicked.connect(lambda: self._make_main(index))
+            layout.addWidget(promote)
+        layout.addWidget(where, 1)
+        layout.addWidget(browse)
+        layout.addWidget(drop)
+        return row
+
+    def _folder_typed(self, index: int, text: str) -> None:
+        """A folder typed into a row, emptied to take the row off."""
+        text = text.strip()
+        if index >= len(self.project.paths):
+            return
+        if not text:
+            self._drop_folder(index)
+            return
+        if Path(text).expanduser() == Path(self.project.paths[index]):
+            return
+        self.project.paths[index] = Path(text).expanduser()
+        self.project.touch()
+
+    def _browse(self, index: int) -> None:
+        start = (str(self.project.paths[index])
+                 if index < len(self.project.paths)
+                 else str(self.session.project_dir))
         folder = QFileDialog.getExistingDirectory(
-            self, "The folder this project lives in",
-            self.folder.text() or str(self.session.project_dir),
+            self, "A folder this project lives in", start,
         )
-        if folder:
-            self.folder.setText(folder)
-            self._set("path", Path(folder))
+        if not folder:
+            return
+        if index < len(self.project.paths):
+            self.project.paths[index] = Path(folder)
+            self.project.touch()
+        else:
+            self.project.add_path(folder)
+        self._refresh_folders()
+
+    def _add_folder(self) -> None:
+        """Another folder, asked for straight away rather than as a blank row."""
+        folder = QFileDialog.getExistingDirectory(
+            self, "Another folder this project lives in",
+            str(self.project.path or self.session.project_dir),
+        )
+        if not folder:
+            return
+        if self.project.add_path(folder) is None:
+            self.session.message.emit(f"{folder} is already on this project")
+            return
+        self._refresh_folders()
+
+    def _drop_folder(self, index: int) -> None:
+        if index < len(self.project.paths):
+            del self.project.paths[index]
+            self.project.touch()
+        self._refresh_folders()
+
+    def _make_main(self, index: int) -> None:
+        if index < len(self.project.paths):
+            self.project.make_main(self.project.paths[index])
+        self._refresh_folders()
 
     def _sync(self) -> None:
         """
@@ -825,6 +954,7 @@ class LabDeckTab(QWidget):
         self.filter = ALL
         self.query = ""
         self._columns = 0
+        self._open: ProjectDialog | None = None   # the project window, if any
 
         self.readout = QHBoxLayout()
         self.chips: dict[str, QToolButton] = {}
@@ -1018,11 +1148,18 @@ class LabDeckTab(QWidget):
 
     def open_project(self, project_id: str) -> None:
         project = self.session.projects.get(project_id)
-        if project is None:
+        if project is None or self._open is not None:
+            # one window at a time: a double click on a card is two clicks,
+            # and the second would otherwise put a second copy of the same
+            # project on top of the first
             return
 
         dialog = ProjectDialog(self.session, project, self)
-        dialog.exec_()
+        self._open = dialog
+        try:
+            dialog.exec_()
+        finally:
+            self._open = None
         # freed rather than left hanging off the deck: it is a child of this
         # tab, so without this every project ever opened stays alive, windows
         # and all, until the program ends

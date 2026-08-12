@@ -926,6 +926,95 @@ def test_a_project_deleted_on_the_deck_goes(window, monkeypatch):
     assert len(Projects(window.session.projects.registry)) == 0
 
 
+def test_a_card_opens_wherever_it_is_clicked(window, tmp_path):
+    """Not only in the gaps between its lines: the whole card is the button."""
+    from PyQt5.QtCore import QEvent, QPoint, Qt
+    from PyQt5.QtGui import QMouseEvent
+    from PyQt5.QtWidgets import QLabel
+
+    from d2d.gui.lab_deck_tab import ProjectCard
+
+    project = window.session.projects.add("npt", tmp_path / "npt")
+    project.next_action = "re-run the stalled surfaces"
+    tab = deck(window)
+    tab.refresh()
+
+    card = tab.findChildren(ProjectCard)[0]
+    opened = []
+    card.opened.connect(opened.append)
+
+    for label in card.findChildren(QLabel):
+        assert label.testAttribute(Qt.WA_TransparentForMouseEvents), \
+            f"{label.text()} swallows the click"
+        where = label.mapTo(card, QPoint(2, 2))
+        card.mouseReleaseEvent(QMouseEvent(
+            QEvent.MouseButtonRelease, where, Qt.LeftButton, Qt.LeftButton,
+            Qt.NoModifier,
+        ))
+
+    assert opened and set(opened) == {project.id}
+
+
+def test_a_card_double_clicked_opens_one_window(window, monkeypatch, tmp_path):
+    from d2d.gui import lab_deck_tab as module
+
+    project = window.session.projects.add("npt", tmp_path / "npt")
+    tab = deck(window)
+
+    # the second click arrives while the first window is up; it is what an
+    # already-open project would be opened a second time by
+    opened = []
+
+    def once(self):
+        opened.append(self.project.id)
+        tab.open_project(project.id)
+
+    monkeypatch.setattr(module.ProjectDialog, "exec_", once)
+    tab.open_project(project.id)
+
+    assert opened == [project.id], "one window, not one per click"
+
+
+def test_the_folders_of_a_project_are_edited_on_its_window(window, monkeypatch,
+                                                           tmp_path):
+    from d2d.gui import lab_deck_tab as module
+
+    project = window.session.projects.add("npt", tmp_path / "runs")
+    dialog = module.ProjectDialog(window.session, project, deck(window))
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path / "scratch"))
+    dialog._add_folder()
+    assert project.paths == [tmp_path / "runs", tmp_path / "scratch"]
+
+    dialog._make_main(1)
+    assert project.path == tmp_path / "scratch"
+
+    dialog._drop_folder(1)
+    assert project.paths == [tmp_path / "scratch"]
+
+    window.session.save_project(project)
+    again = Projects(window.session.projects.registry).projects[0]
+    assert again.paths == [tmp_path / "scratch"]
+    dialog.deleteLater()
+
+
+def test_the_window_asks_where_a_project_is_and_not_where_its_data_is(window):
+    """One folder list; 'data location' said the same thing worse."""
+    from PyQt5.QtWidgets import QLabel
+
+    from d2d.gui import lab_deck_tab as module
+
+    project = window.session.projects.add("npt")
+    dialog = module.ProjectDialog(window.session, project, deck(window))
+
+    said = [label.text() for label in dialog.findChildren(QLabel)]
+
+    assert "<b>Project folders</b>" in said
+    assert not any("Data location" in text for text in said)
+    dialog.deleteLater()
+
+
 def test_a_deck_is_exported_and_read_back(window, tmp_path, monkeypatch):
     from d2d.gui import lab_deck_tab as module
 
@@ -981,6 +1070,39 @@ def test_a_subfolder_of_a_project_can_be_worked_in(window, folder_of,
     assert window.session.project_dir == (tmp_path / "gromacs").resolve()
     assert window.session.found[0].software == "gromacs"
     assert "gromacs" in left(window).where.text()
+
+
+def test_the_other_folders_of_a_project_are_offered_and_worked_in(
+        window, folder_of, tmp_path):
+    """A project spread over a scratch tree and an archive is both of them."""
+    first = folder_of("cp2k")
+    second = tmp_path / "scratch"
+    second.mkdir()
+
+    project = window.session.projects.add("cp2k run", first)
+    project.add_path(second)
+    window.session.use(project)
+    panel = left(window)
+
+    assert panel.folders.isVisibleTo(panel), "two folders, so there is a choice"
+    assert [panel.folders.itemData(i)
+            for i in range(panel.folders.count())] == [str(first), str(second)]
+
+    panel.folders.setCurrentIndex(1)
+
+    assert window.session.project is project, "still the same project"
+    assert window.session.project_dir == second.resolve()
+    assert panel.where.text().endswith("the project folder"), \
+        "the second folder is a folder of the project too, not a stray one"
+    assert inputs(window).folders.isVisibleTo(inputs(window)), \
+        "and the Inputs tab offers them as well"
+
+
+def test_a_project_with_one_folder_offers_no_choice(window, folder_of):
+    window.session.use(window.session.projects.add("cp2k run",
+                                                   folder_of("cp2k")))
+
+    assert not left(window).folders.isVisibleTo(left(window))
 
 
 def test_the_runs_of_a_folder_are_listed_read_or_not(window, folder_of):

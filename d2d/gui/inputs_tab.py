@@ -114,6 +114,7 @@ from ..inputs import continuation, derive, launch, motion, series
 from ..inputs.cp2k import Input, InputError
 from .send_dialog import SendDialog
 from .session import Session
+from .widgets import FolderChooser
 
 NOTHING = "(none)"      # the same 'no project' entry the Analysis tab offers
 
@@ -297,6 +298,12 @@ class InputsTab(QWidget):
         )
         self.projects.currentIndexChanged.connect(self._on_project_chosen)
 
+        # and which of that project's folders, for one whose work is in more
+        # than one of them
+        self.folders = FolderChooser()
+        self.folders.chosen.connect(
+            lambda folder: self.session.use(self.session.project, folder))
+
         self.model = QFileSystemModel()
         self.model.setFilter(QDir.AllDirs | QDir.Files | QDir.NoDotAndDotDot)
         self.model.setNameFilters(DECKS)
@@ -337,6 +344,7 @@ class InputsTab(QWidget):
 
         layout = QVBoxLayout(box)
         layout.addWidget(self.projects)
+        layout.addWidget(self.folders)
         layout.addWidget(self.tree, 1)
         layout.addLayout(bottom)
         layout.addWidget(self.where)
@@ -907,19 +915,30 @@ class InputsTab(QWidget):
         a run folder written a minute ago is there without a refresh, and a
         project with thousands of runs costs nothing until it is expanded.
         """
-        project = self.session.project
-        root = project.path if project is not None and project.path else \
-            self.session.project_dir
+        root = self._root() or self.session.project_dir
 
+        self.folders.show_folders(self.session.project, self._root())
         self.model.setRootPath(str(root))
         self.tree.setRootIndex(self.model.index(str(root)))
         self.where.setText(f"working in: {self._inside()}")
         self.where.setToolTip(str(self.session.project_dir))
 
+    def _root(self):
+        """
+        Which of the project's folders is being worked in.
+
+        A project is in as many folders as its work is scattered over, and
+        the tree shows the one what is being read sits under rather than
+        always the main one.
+        """
+        project = self.session.project
+        return None if project is None \
+            else project.root_of(self.session.project_dir)
+
     def _inside(self) -> str:
         """Which folder is being worked in, said as shortly as it can be."""
         folder = self.session.project_dir
-        root = self.session.project.path if self.session.project else None
+        root = self._root()
         if root is None:
             return folder.name or str(folder)
         try:
@@ -929,10 +948,10 @@ class InputsTab(QWidget):
         return "the project folder" if str(inside) == "." else str(inside)
 
     def _use_project_folder(self) -> None:
-        """Back out of a subfolder, to the project itself."""
-        project = self.session.project
-        if project is not None and project.path is not None:
-            self.session.use(project, project.path)
+        """Back out of a subfolder, to the project folder it is under."""
+        root = self._root()
+        if root is not None:
+            self.session.use(self.session.project, root)
         self._look()
 
     def _on_tree_clicked(self, index) -> None:
