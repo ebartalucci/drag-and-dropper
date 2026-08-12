@@ -12,3 +12,6 @@ tests/vasp_bands/vasprun.xml
 
 # Raw VASP/simulation data — kept local, never committed
 raw_data/
+
+.DS_Store
+tests/cp2k_aimd/
