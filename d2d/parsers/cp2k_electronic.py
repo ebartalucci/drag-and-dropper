@@ -12,7 +12,7 @@ cell: it is read from the CP2K `.out` automatically (the `CELL| Vector` lines),
 or passed in as `cell=`. The `.pdos` files are discrete KS eigenvalues with
 per-orbital projections; they are stored as-is (Fermi-referenced, in eV) and
 Gaussian-smeared at plot time - the smearing after Juan Garcia's CP2K
-get-smearing-pdos.py, kept in d2d.plotters.dos.
+get-smearing-pdos.py, kept in d2d.analysers.dos.
 
 `organize_pdos(run_dir)` gathers a run's scattered `.pdos` files into a single
 `<run_dir>/pdos/` folder, which is what `read_pdos` then reads.

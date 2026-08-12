@@ -30,6 +30,7 @@ import numpy as np
 
 from d2d.core.electronic import SpinType
 
+from ..analysers.dos import gaussian_smear
 from .bandstructure import DEFAULT_THEME
 
 # Enough of the periodic table to recognise an element symbol at the front of a
@@ -50,36 +51,9 @@ _SERIES = ["#4fc3f7", "#ef9a9a", "#a5d6a7", "#ffcc80", "#ce93d8", "#80cbc4",
            "#f48fb1", "#fff59d", "#90caf9", "#bcaaa4"]
 
 
-def gaussian_smear(energies, weights, width=0.2, npts=2000, grid=None):
-    """
-    Gaussian-broaden discrete (energy, weight) contributions onto a smooth grid.
-
-    A delta at each energy, of unit area and dispersion `width`, scaled by its
-    weight and summed - the standard smeared DOS, after Juan Garcia's
-    get-smearing-pdos.py (CP2K). Works per spin channel: `weights` shaped (N,)
-    returns (npts,), shaped (Nspin, N) returns (Nspin, npts).
-
-    Parameters
-    ----------
-    energies : (N,) eigenvalue/grid energies in eV
-    weights  : (N,) or (Nspin, N) the DOS weight at each energy
-    width    : Gaussian dispersion in eV
-    npts     : points in the output grid (ignored if `grid` is given)
-    grid     : explicit output energy grid, else linspace over the input range
-
-    Returns
-    -------
-    (grid, smeared) with grid shaped (npts,) and smeared matching `weights` rank.
-    """
-    energies = np.asarray(energies, dtype=float)
-    weights = np.asarray(weights, dtype=float)
-    if grid is None:
-        grid = np.linspace(energies.min(), energies.max(), npts)
-    # (npts, N) normalised Gaussians, one column per input energy
-    delta = np.exp(-((grid[:, None] - energies[None, :]) / width) ** 2)
-    delta /= np.sqrt(np.pi) * width
-    smeared = weights @ delta.T          # (...,N) @ (N,npts) -> (...,npts)
-    return grid, smeared
+# gaussian_smear now lives in analysers.dos (maths -> analysers, drawing ->
+# plotters); re-exported here so d2d.plotters.dos.gaussian_smear still resolves.
+__all__ = ["gaussian_smear", "build_dos_figure", "plot_dos"]
 
 
 def _element_of(label: str) -> str:
