@@ -10,7 +10,9 @@ what the drawing looks like, the second sitting directly above the picture.
 A panel knows nothing about any particular plot or workflow: it offers what
 `analyses.ANALYSES` holds and calls it (see that module). Panels are built
 once and hidden rather than destroyed, so a panel taken off the grid and put
-back is the one that was there, plot and all.
+back is the one that was there, plot and all - except when the last one is
+taken off: an empty grid is asked for to be left with nothing, so every panel
+lets go of what it was holding then.
 """
 from __future__ import annotations
 
@@ -939,11 +941,16 @@ class AnalysisPanel(QGroupBox):
         self.session.message.emit(f"{self.title()}: {name}")
 
     def clear(self) -> None:
+        """Let go of everything the last run left here."""
         self.figure.clear()
         self.canvas.draw_idle()
         self.page.clear()
         self.summary.clear()
         self.summary.hide()
+        # what was made is gone with it, so it is no longer on the menu
+        self.outcome = None
+        for action in (self.one_file, self.save_frames):
+            action.setVisible(False)
 
     def open_in_browser(self) -> None:
         if not self.page.open_in_browser():
@@ -1074,8 +1081,21 @@ class AnalysisTab(QWidget):
         self.add = QPushButton("Add panel")
         self.add.clicked.connect(lambda: self.set_count(self.count + 1))
         self.remove = QPushButton("Remove panel")
+        self.remove.setToolTip(
+            "take the last analysis off the grid; take them all off to be "
+            "left with no plot held anywhere"
+        )
         self.remove.clicked.connect(lambda: self.set_count(self.count - 1))
         self.status = QLabel()
+
+        # what the right-hand side says when no panel is on it
+        self.empty = QLabel(
+            "No analysis on screen.\n\nPress “Add panel” to start one; "
+            "the runs on the left stay where they are."
+        )
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setStyleSheet("color:#555")
 
         bar = QHBoxLayout()
         bar.addWidget(self.add)
@@ -1104,32 +1124,43 @@ class AnalysisTab(QWidget):
         self._relayout()
 
     def set_count(self, count: int) -> None:
-        count = max(1, min(MAX_PANELS, count))
-        if count != self.count:
-            self.count = count
-            self._relayout()
+        count = max(0, min(MAX_PANELS, count))
+        if count == self.count:
+            return
+
+        self.count = count
+        if count == 0:
+            # the last panel taken off is the way to be left with nothing, so
+            # nothing is what is left: no figure, no page and no result of one
+            for panel in self.panels:
+                panel.clear()
+        self._relayout()
 
     def _relayout(self) -> None:
         """
         Split the right-hand side between the panels shown.
 
         Panels are taken out of the grid, never deleted: a panel put back is
-        the one that was there, plot and all.
+        the one that was there, plot and all - unless the grid was emptied
+        altogether, which `set_count` takes as asking for a clean slate.
         """
         while self.grid.count():
             self.grid.takeAt(0)
 
+        if self.count == 0:
+            self.grid.addWidget(self.empty, 0, 0)
+        for index in range(self.count):
+            row, column = divmod(index, 2)
+            span = 2 if (self.count == 1 or (self.count == 3 and index == 2)) else 1
+            self.grid.addWidget(self.panels[index], row, column, 1, span)
+
+        self.empty.setVisible(self.count == 0)
         for index, panel in enumerate(self.panels):
             panel.setVisible(index < self.count)
             # room is tight once the window is split in four, so the controls
             # fold away; the button on each panel brings them back
             panel.fold.setChecked(self.count <= 2)
 
-        for index in range(self.count):
-            row, column = divmod(index, 2)
-            span = 2 if (self.count == 1 or (self.count == 3 and index == 2)) else 1
-            self.grid.addWidget(self.panels[index], row, column, 1, span)
-
         self.add.setEnabled(self.count < MAX_PANELS)
-        self.remove.setEnabled(self.count > 1)
+        self.remove.setEnabled(self.count > 0)
         self.status.setText(f"{self.count} of {MAX_PANELS} panels")

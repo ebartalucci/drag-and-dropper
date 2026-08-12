@@ -559,6 +559,30 @@ def test_a_panel_taken_off_the_grid_and_put_back_is_the_same_panel(window):
     assert (panel.figure.axes[0].lines[0].get_ydata() == drawn).all()
 
 
+def test_the_last_panel_can_be_taken_off_the_grid_too(window):
+    load_run(window, "cp2k")
+    panels = analysis(window)
+    panel = panel_of(window, "Thermodynamic quantities")
+    panel.run()
+    assert panel.figure.axes
+
+    panels.remove.click()
+
+    assert panels.count == 0
+    assert not panels.remove.isEnabled()
+    assert not any(one.isVisibleTo(panels) for one in panels.panels)
+    assert panels.empty.isVisibleTo(panels)
+    # an empty grid holds nothing: no figure, no page, no result
+    assert not panel.figure.axes, "the plot was kept"
+    assert panel.page.html is None
+    assert panel.outcome is None
+
+    panels.add.click()
+    assert panels.count == 1
+    assert panels.panels[0].isVisibleTo(panels)
+    assert not panels.empty.isVisibleTo(panels)
+
+
 def test_removing_a_run_takes_it_out_of_the_panels(window):
     load_run(window, "cp2k")
     panel = panel_of(window, "Thermodynamic quantities")
