@@ -1,6 +1,6 @@
 
 # Project Guidelines
-
+The goal of this code is to have an easy way to read, process, plot and generate inputs for different computational chemistry softwares. It also adds convenient options for computational chemistry projects in general like syncing data from clusters locallly or sending to clusters the newly generated inputs. 
 
 
 ## Code Style & Architecture
