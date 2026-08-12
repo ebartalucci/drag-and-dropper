@@ -43,6 +43,12 @@ from ..core.structure import Structure
 from ..core.thermodynamics import Thermodynamics
 from ..core.trajectory import Trajectory
 from ..core.units import canonical_unit, convert
+from .cp2k_electronic import (  # noqa: F401  (re-exported for parse("cp2k", "electronic"))
+    electronic,
+    organize_pdos,
+    read_band_structure,
+    read_pdos,
+)
 from .structures import read_structure, read_trajectory
 
 # What a CP2K run leaves in its folder: role -> what the file is called, for
@@ -58,6 +64,7 @@ FILES = {
     "atomic_orbitals": {"wfn": "*-RESTART.wfn",
                         "ao": "*ao_matrices*.Log",
                         "topology": ("*.pdb", "*.xyz")},
+    "electronic": {"bands": "*.bs", "pdos": "*.pdos", "out": "*.out"},
 }
 
 # CP2K native units for these two files

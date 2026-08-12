@@ -32,6 +32,33 @@ FORMATS = ("xyz", "pdb")
 FRAME = "{name}_frame{index}{suffix}"
 
 
+def xyz_text(structure: Structure, comment: str | None = None) -> str:
+    """
+    One structure as the text of an '.xyz', without writing it anywhere.
+
+    For whoever holds a file before it is a file: a run being previewed, a
+    frame going into an archive, a snapshot handed to another process.
+    """
+    return _xyz_of(structure, comment)
+
+
+def pdb_text(structure: Structure, comment: str | None = None) -> str:
+    """One structure as the text of a '.pdb'; `xyz_text` for the other format."""
+    return _pdb_of(structure, comment) + "END\n"
+
+
+def structure_text(structure: Structure, format: str = "xyz",
+                   comment: str | None = None) -> str:
+    """One structure as the text of whichever of the formats is asked for."""
+    kind = (format or "xyz").strip().lower().lstrip(".")
+    if kind not in FORMATS:
+        raise ValueError(
+            f"a structure is written as {' or '.join(FORMATS)}, not as {format!r}"
+        )
+    return xyz_text(structure, comment) if kind == "xyz" else \
+        pdb_text(structure, comment)
+
+
 def write_xyz(structure: Structure, path, comment: str | None = None) -> Path:
     """
     Write one structure as an '.xyz'.
@@ -42,7 +69,7 @@ def write_xyz(structure: Structure, path, comment: str | None = None) -> Path:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_xyz_of(structure, comment), encoding="utf-8")
+    path.write_text(xyz_text(structure, comment), encoding="utf-8")
     return path
 
 
@@ -56,7 +83,7 @@ def write_pdb(structure: Structure, path, comment: str | None = None) -> Path:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_pdb_of(structure, comment) + "END\n", encoding="utf-8")
+    path.write_text(pdb_text(structure, comment), encoding="utf-8")
     return path
 
 

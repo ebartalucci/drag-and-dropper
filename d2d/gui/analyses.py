@@ -52,6 +52,8 @@ from PyQt5.QtWidgets import (
 )
 
 from ..plotters import (
+    build_bandstructure_figure,
+    build_dos_figure,
     plot_charges,
     plot_levels,
     plot_orbital,
@@ -65,7 +67,7 @@ from ..plotters.charges import (
     is_electron_count,
     protons_from_text,
 )
-from ..plotters.molecule3d import STYLES
+from ..plotters.molecule3d import STYLES, render_side_plot
 from ..workflows import average_volume_snapshots, check_convergence
 
 
@@ -397,6 +399,23 @@ class Molecule3DPlotting(Options):
         self.cell.setChecked(True)
         self.cell.setToolTip("draw the edges of the box, when there is one")
 
+        # the panel beside a trajectory: a per-frame quantity with a marker
+        # riding the frame being shown
+        self.side_plot = QComboBox()
+        self.side_plot.addItems(["none", "average volume",
+                                 "thermodynamic quantity", "convergence"])
+        self.side_plot.setToolTip(
+            "a plot beside the trajectory, with a red marker on the frame being "
+            "shown; volume comes from the trajectory, the others from a "
+            "thermodynamics run loaded in the second slot"
+        )
+        self.side_plot.currentTextChanged.connect(self._on_side_plot_changed)
+        self.side_quantity = QComboBox()
+        self.side_quantity.setEditable(True)
+        self.side_quantity.addItems(["potential", "kinetic", "temperature",
+                                     "pressure", "conserved", "total_energy"])
+        self.side_quantity.setToolTip("which thermodynamic quantity the side plot follows")
+
         scale = QHBoxLayout()
         scale.setContentsMargins(0, 0, 0, 0)
         scale.addWidget(self.vmin)
@@ -417,12 +436,23 @@ class Molecule3DPlotting(Options):
         right.addRow("colours", self.colormap)
         right.addRow("style", self.style)
         right.addRow("scale", limits)
+        right.addRow("side plot", self.side_plot)
+        self.side_quantity_row = QLabel("quantity")
+        right.addRow(self.side_quantity_row, self.side_quantity)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(left, 3)
         layout.addLayout(right, 2)
         layout.addWidget(self.cell)
+
+        self._on_side_plot_changed(self.side_plot.currentText())
+
+    def _on_side_plot_changed(self, choice: str) -> None:
+        """The quantity only means something for the thermodynamics-based plots."""
+        needs_quantity = choice in ("thermodynamic quantity", "convergence")
+        for widget in (self.side_quantity, self.side_quantity_row):
+            widget.setVisible(needs_quantity)
 
     def refresh(self, dataset) -> None:
         """
@@ -464,7 +494,18 @@ class Molecule3DPlotting(Options):
             "vmin": _number(self.vmin.text(), "the bottom of the scale"),
             "vmax": _number(self.vmax.text(), "the top of the scale"),
             "show_cell": self.cell.isChecked(),
+            "side_plot": _SIDE_PLOTS[self.side_plot.currentText()],
+            "side_quantity": self.side_quantity.currentText().strip() or None,
         }
+
+
+# the panel's menu label -> what draw_molecule builds its per-frame series from
+_SIDE_PLOTS = {
+    "none": None,
+    "average volume": "volume",
+    "thermodynamic quantity": "thermodynamics",
+    "convergence": "convergence",
+}
 
 
 def draw_molecule(figure, runs, values) -> Outcome:
@@ -479,6 +520,27 @@ def draw_molecule(figure, runs, values) -> Outcome:
     values = dict(values)
     quantity = values.pop("color_by")
     protons = values.pop("protons", None)
+    side_kind = values.pop("side_plot", None)         # the choice, not the image
+    side_quantity = values.pop("side_quantity", None)
+
+    # a trajectory animates; molecule_html ignores this for a single structure
+    values["animate"] = True
+    if side_kind is not None and _is_run(dataset):
+        import numpy as np
+
+        y, label = _side_series(side_kind, runs, dataset, side_quantity)
+        # one marker per frame: hold the last value if the series is shorter than
+        # the run (e.g. a thermodynamics file with fewer rows), trim if longer
+        n = len(dataset.data)
+        y = np.asarray(y, dtype=float).ravel()
+        if y.size == 0:
+            raise ValueError(f"the {side_kind} side plot has no values to draw")
+        y = y[:n] if y.size >= n else np.concatenate(
+            [y, np.full(n - y.size, y[-1])]
+        )
+        image, markers = render_side_plot(y, label)
+        values["side_plot"] = image
+        values["side_markers"] = markers
 
     if is_charge(quantity):
         return Outcome(html=plot_charges(dataset.data, charge=quantity,
@@ -486,6 +548,26 @@ def draw_molecule(figure, runs, values) -> Outcome:
     return Outcome(html=view_molecule(dataset.data, quantity, show=False,
                                       label=LABELS.get(quantity, quantity),
                                       **values))
+
+
+def _side_series(kind, runs, dataset, quantity):
+    """The per-frame quantity the side plot follows, and how it is labelled."""
+    import numpy as np
+
+    if kind == "volume":
+        from ..analysers.volume import frame_volumes
+        return np.asarray(frame_volumes(dataset.data), dtype=float), "volume (Å³)"
+
+    thermo = runs.get("thermodynamics")
+    if thermo is None:
+        raise ValueError(
+            f"load a thermodynamics run in the second slot to plot {kind}"
+        )
+    values = np.asarray(thermo.data.get(quantity), dtype=float)
+    if kind == "convergence":
+        running = np.cumsum(values) / np.arange(1, len(values) + 1)
+        return running, f"⟨{quantity}⟩ running mean"
+    return values, quantity
 
 
 def _per_atom_quantities(dataset) -> list[str]:
@@ -711,6 +793,144 @@ def draw_levels(figure, runs, values) -> Outcome:
     return Outcome()
 
 
+# --- band structure and density of states ----------------------------------
+
+
+class EnergyPlotting(Options):
+    """
+    How a band structure or a DOS is drawn: its title, the energy window shown
+    and whether the Fermi level is put at zero. Both plots answer the same three
+    questions, so they share this one row of controls.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(the run is described by default)")
+
+        self.emin = QLineEdit("-6")
+        self.emin.setMaximumWidth(56)
+        self.emin.setToolTip("lowest energy shown, in eV; empty for the whole range")
+        self.emax = QLineEdit("6")
+        self.emax.setMaximumWidth(56)
+        self.emax.setToolTip("highest energy shown, in eV; empty for the whole range")
+
+        self.shift = QCheckBox("E_F = 0")
+        self.shift.setChecked(True)
+        self.shift.setToolTip("put the Fermi level at zero on the energy axis")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("title"))
+        layout.addWidget(self.title, 1)
+        layout.addWidget(QLabel("energy"))
+        layout.addWidget(self.emin)
+        layout.addWidget(QLabel("to"))
+        layout.addWidget(self.emax)
+        layout.addWidget(self.shift)
+
+    def values(self) -> dict:
+        return {
+            "title": self.title.text().strip() or None,
+            "elim": _energy_window(self.emin.text(), self.emax.text()),
+            "shift_efermi": self.shift.isChecked(),
+        }
+
+
+def _energy_window(lo_text: str, hi_text: str):
+    """The (emin, emax) window a plot is limited to, or None for the whole range."""
+    lo, hi = lo_text.strip(), hi_text.strip()
+    if not lo and not hi:
+        return None
+    try:
+        return (float(lo), float(hi))
+    except ValueError:
+        raise ValueError(
+            "the energy window is two numbers in eV (e.g. -6 and 6), or both "
+            "empty for the whole range"
+        ) from None
+
+
+class DosProcessing(Options):
+    """
+    Whether to Gaussian-broaden the DOS, and by how much.
+
+    The one step that turns a code's discrete eigenvalues (e.g. CP2K .pdos) into
+    a curve; the same tick works for every code's DOS, so it lives on the top
+    (processing) row rather than in any one parser.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.smear = QCheckBox("smear")
+        self.smear.setChecked(True)
+        self.smear.setToolTip(
+            "Gaussian-broaden the DOS - needed for discrete eigenvalues (CP2K), "
+            "optional extra broadening for an already-gridded DOS (QE, VASP)"
+        )
+        self.width = QLineEdit("0.1")
+        self.width.setMaximumWidth(56)
+        self.width.setToolTip("Gaussian width in eV")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.smear)
+        layout.addWidget(QLabel("width"))
+        layout.addWidget(self.width)
+        layout.addStretch(1)
+
+    def values(self) -> dict:
+        try:
+            width = float(self.width.text())
+        except ValueError:
+            raise ValueError("the smearing width is a number in eV, e.g. 0.1") from None
+        return {"smear": self.smear.isChecked(), "smear_width": width}
+
+
+class DosPlotting(EnergyPlotting):
+    """The shared energy controls, plus which projection of the DOS to draw."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.projection = QComboBox()
+        self.projection.addItems(["total", "element", "orbital", "fragment"])
+        self.projection.setToolTip(
+            "break the DOS into per-element, per-orbital or per-fragment curves"
+        )
+        self.layout().addWidget(QLabel("by"))
+        self.layout().addWidget(self.projection)
+
+    def values(self) -> dict:
+        return {**super().values(), "projection": self.projection.currentText()}
+
+
+def draw_bands(figure, runs, values) -> Outcome:
+    build_bandstructure_figure(
+        runs["electronic"].data,
+        figure=figure,
+        title=values["title"],
+        elim=values["elim"],
+        shift_efermi=values["shift_efermi"],
+    )
+    return Outcome()
+
+
+def draw_dos(figure, runs, values) -> Outcome:
+    build_dos_figure(
+        runs["electronic"].data,
+        figure=figure,
+        title=values["title"],
+        elim=values["elim"],
+        shift_efermi=values["shift_efermi"],
+        projection=values["projection"],
+        smear=values["smear"],
+        smear_width=values["smear_width"],
+    )
+    return Outcome()
+
+
 # --- the workflows ---------------------------------------------------------
 
 
@@ -828,7 +1048,8 @@ ANALYSES = [
     Analysis(
         key="molecule3d",
         label="Structure in 3D (charges)",
-        structures=(("structure", "trajectory"),),
+        structures=(("structure", "trajectory"), "thermodynamics"),
+        optional=("thermodynamics",),
         processing=FrameChoice,
         plotting=Molecule3DPlotting,
         run=draw_molecule,
@@ -859,6 +1080,21 @@ ANALYSES = [
         processing=OrbitalPicker,
         plotting=OrbitalLevelsPlotting,
         run=draw_levels,
+    ),
+    Analysis(
+        key="bands",
+        label="Band structure",
+        structures=("electronic",),
+        plotting=EnergyPlotting,
+        run=draw_bands,
+    ),
+    Analysis(
+        key="dos",
+        label="Density of states",
+        structures=("electronic",),
+        processing=DosProcessing,
+        plotting=DosPlotting,
+        run=draw_dos,
     ),
 ]
 

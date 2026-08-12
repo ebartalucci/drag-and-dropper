@@ -1,0 +1,1549 @@
+"""
+Tests for the optional window.
+
+They drive the widgets themselves, as a user would: start a project, point at
+a folder, read what is in it, choose an analysis, run it, save it. Nothing
+here opens a window on screen: Qt is asked for its offscreen platform, so the
+suite is safe to run over ssh or in CI, and the whole module is skipped where
+Qt is not installed at all -- the GUI being optional means the suite has to
+pass without it.
+
+Nothing here touches the real registry either: every window is given a
+Projects of its own in a temporary folder.
+"""
+import os
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PyQt5", reason="the window needs PyQt5")
+matplotlib = pytest.importorskip("matplotlib", reason="the window needs matplotlib")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt5.QtWidgets import QApplication  # noqa: E402
+
+from d2d.gui.main_window import MainWindow  # noqa: E402
+from d2d.gui.session import Session  # noqa: E402
+from d2d.projects import Projects  # noqa: E402
+
+DATA = Path(__file__).parent / "data"
+
+RUNS = {
+    "cp2k": ("ener", DATA / "cp2k" / "FAPbI3_4x4x4-pbe-npt-1.ener"),
+    "lammps": ("log", DATA / "lammps" / "log.lammps"),
+    "gromacs": ("xvg", DATA / "gromacs" / "energy_md55.xvg"),
+}
+
+
+@pytest.fixture(scope="session")
+def qt_app():
+    """One QApplication for the whole module; Qt allows no more than one."""
+    yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def no_browser(monkeypatch):
+    """
+    Nothing here opens a browser either.
+
+    A window that cannot draw a page in place opens it in a browser instead,
+    which is right in a window and wrong in a test suite; what a test can look
+    at is the list of what would have been opened.
+    """
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    return opened
+
+
+@pytest.fixture
+def window(qt_app, tmp_path):
+    session = Session(DATA, projects=Projects(tmp_path / "projects.json"))
+    window = MainWindow(session)
+    yield window
+    window.close()
+
+
+@pytest.fixture
+def folder_of(tmp_path):
+    """
+    A folder of links to one of the reference runs.
+
+    A project writes what it knows about itself into its own folder, and the
+    reference data is 3.8 GB of read-only truth that no test should write
+    into - so a project is pointed at links to it instead.
+    """
+    def make(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        for path in (DATA / name).iterdir():
+            if path.is_file():
+                (folder / path.name).symlink_to(path)
+        return folder
+    return make
+
+
+# --- getting about the window ----------------------------------------------
+
+
+def tabs(window):
+    return window.centralWidget()
+
+
+def deck(window):
+    return tabs(window).widget(0)
+
+
+def analysis(window):
+    return tabs(window).widget(1)
+
+
+def left(window):
+    return analysis(window).projects
+
+
+def panel_of(window, label, which=0):
+    """The panel, set to one analysis by the name on its menu."""
+    panel = analysis(window).panels[which]
+    labels = [panel.kind.itemText(i) for i in range(panel.kind.count())]
+    panel.kind.setCurrentIndex(labels.index(label))
+    return panel
+
+
+def offered(combo):
+    return [combo.itemText(i) for i in range(combo.count())]
+
+
+def load_run(window, software):
+    """Fill the role of a reference run and press Load, as a user would."""
+    role, path = RUNS[software]
+    return load_files(window, software, "thermodynamics", {role: path})
+
+
+def load_files(window, software, structure, roles):
+    """Load a run by naming its files, which is what the dialog asks for."""
+    for path in roles.values():
+        if not Path(path).exists():
+            pytest.skip(f"reference data for {software} is not available")
+
+    dialog = left(window).by_hand()
+    dialog.software.setCurrentText(software)
+    dialog.structure.setCurrentText(structure)
+    for role, path in roles.items():
+        dialog._role_rows[role].setText(str(path))
+    dialog.load()
+    return dialog
+
+
+def choose(panel, name, which=0):
+    """Choose a run in one of a panel's menus by the name it is shown under."""
+    combo = panel.source.combos[which]
+    combo.setCurrentIndex(offered(combo).index(name))
+
+
+# --- the window itself -----------------------------------------------------
+
+
+def test_the_window_has_three_tabs(window):
+    assert [tabs(window).tabText(i) for i in range(tabs(window).count())] == [
+        "Lab deck", "Analysis", "Inputs"
+    ]
+
+
+def test_the_tabs_are_built_once_and_keep_their_state(window):
+    load_run(window, "cp2k")
+    panel = panel_of(window, "Thermodynamic quantities")
+    panel.run()
+
+    widgets = [tabs(window).widget(i) for i in range(tabs(window).count())]
+    for index in range(tabs(window).count()):
+        tabs(window).setCurrentIndex(index)
+    tabs(window).setCurrentIndex(0)
+
+    assert [tabs(window).widget(i) for i in range(tabs(window).count())] == widgets
+    assert panel.figure.axes
+    assert left(window).by_hand()._role_rows["ener"].text()
+
+
+def test_the_gui_is_optional(monkeypatch):
+    """No Qt, a sentence saying so, not an ImportError from deep inside."""
+    import importlib.util
+
+    from d2d import gui
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec",
+        lambda name, *a, **k: None if name == "PyQt5" else real(name, *a, **k),
+    )
+
+    with pytest.raises(SystemExit, match="pip install"):
+        gui.launch()
+
+
+# --- naming the files of a run yourself ------------------------------------
+
+
+def test_the_roles_shown_are_the_ones_the_parser_asks_for(window):
+    """The window does not know what a cp2k run is; it asks `file_roles`."""
+    dialog = left(window).by_hand()
+
+    dialog.software.setCurrentText("cp2k")
+    assert list(dialog._role_rows) == ["ener"]
+
+    dialog.software.setCurrentText("lammps")
+    assert list(dialog._role_rows) == ["log", "thermo"]
+    assert "optional" in dialog._role_rows["thermo"].label.text()
+
+
+@pytest.mark.parametrize("software", sorted(RUNS))
+def test_a_run_can_be_loaded_by_naming_its_files(window, software):
+    load_run(window, software)
+
+    assert len(window.session.datasets) == 1
+    dataset = next(iter(window.session.datasets.values()))
+    assert dataset.software == software
+    assert len(dataset.data) > 0
+    assert dataset.data.metadata["units"] == "canonical"
+
+
+def test_a_run_that_is_not_a_series_is_loaded_and_described(window):
+    """A structure has no unit and no frame axis; the window says so anyway."""
+    load_files(window, "pdb", "structure",
+               {"pdb": DATA / "cp2k" / "FAPbI3_4x4x4.pdb"})
+
+    dataset = next(iter(window.session.datasets.values()))
+    assert dataset.size() == "768 atoms"
+
+    shown = dataset.describe()
+    assert "768 atoms" in shown
+    assert "positions" in shown and "residue_name" in shown
+
+
+def test_a_trajectory_is_described_by_its_frames(window):
+    load_files(window, "mol2", "trajectory",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+
+    dataset = next(iter(window.session.datasets.values()))
+    assert dataset.size().startswith("2 frames")
+    assert "positions" in dataset.describe()
+
+
+def test_a_bad_path_is_reported_and_loads_nothing(window, monkeypatch):
+    from d2d.gui import load_dialog as module
+
+    shown = []
+    monkeypatch.setattr(
+        module.QMessageBox, "critical",
+        lambda *args, **kwargs: shown.append(args[2]),
+    )
+
+    dialog = left(window).by_hand()
+    dialog.software.setCurrentText("cp2k")
+    dialog._role_rows["ener"].setText("/nowhere/run-1.ener")
+    dialog.load()
+
+    assert window.session.datasets == {}
+    assert shown and "not there" in shown[0]
+
+
+def test_what_was_typed_survives_a_change_of_code(window):
+    dialog = left(window).by_hand()
+    dialog.software.setCurrentText("cp2k")
+    dialog._role_rows["ener"].setText("/tmp/run-1.ener")
+
+    dialog.software.setCurrentText("gromacs")
+    dialog.software.setCurrentText("cp2k")
+
+    assert dialog._role_rows["ener"].text() == "/tmp/run-1.ener"
+
+
+# --- the folder, and what it is found to hold ------------------------------
+
+
+def test_the_folder_is_looked_at_and_what_it_holds_is_offered(window):
+    """Nothing is typed: the folder is looked at, and the panels offer it."""
+    window.session.project_dir = DATA / "cp2k"
+
+    found = [candidate.describe() for candidate in window.session.found]
+    assert any(one.startswith("cp2k thermodynamics") for one in found)
+
+    panel = panel_of(window, "Thermodynamic quantities")
+    assert any("cp2k thermodynamics" in name
+               for name in offered(panel.source.combos[0]))
+
+
+def test_another_folder_means_another_code_and_no_edits(window):
+    """The window knows no code by name; it asks the detector every time."""
+    window.session.project_dir = DATA / "gromacs"
+    assert window.session.found[0].software == "gromacs"
+
+    window.session.project_dir = DATA / "lammps"
+    assert window.session.found[0].software == "lammps"
+
+
+def test_reading_a_run_the_folder_holds_takes_it_off_the_list(window):
+    """It is one run, whether it has been read or not; not two entries."""
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Thermodynamic quantities")
+    before = offered(panel.source.combos[0])
+    assert all(name.startswith("⟨read⟩") for name in before)
+
+    panel.run()
+
+    after = offered(panel.source.combos[0])
+    assert len(after) == len(before)
+    assert not after[0].startswith("⟨read⟩"), "it has been read now"
+    assert panel.source.combos[0].currentText() == after[0], "and stayed chosen"
+
+
+def test_a_run_is_read_once_however_many_panels_ask_for_it(window):
+    window.session.project_dir = DATA / "cp2k"
+    analysis(window).set_count(2)
+
+    first = panel_of(window, "Thermodynamic quantities", 0)
+    second = panel_of(window, "Check convergence", 1)
+    first.run()
+    second.run()
+
+    thermo = [d for d in window.session.datasets.values()
+              if d.structure == "thermodynamics"]
+    assert len(thermo) == 1
+
+
+def test_a_folder_with_nothing_to_run_on_is_said_rather_than_run(window,
+                                                                monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    shown = []
+    monkeypatch.setattr(
+        module.QMessageBox, "critical",
+        lambda *args, **kwargs: shown.append(args[2]),
+    )
+    window.session.project_dir = DATA / "mol2"
+    panel_of(window, "Check convergence").run()
+
+    assert shown and "choose a thermodynamics" in shown[0]
+
+
+# --- the panels ------------------------------------------------------------
+
+
+def test_a_loaded_run_can_be_plotted_and_saved(window, tmp_path):
+    load_run(window, "cp2k")
+    panel = panel_of(window, "Thermodynamic quantities")
+
+    assert panel.source.combos[0].count() == 1
+    options = panel.plotting.currentWidget()
+    options.quantities.setCurrentRow(
+        [options.quantities.item(i).text()
+         for i in range(options.quantities.count())].index("temperature")
+    )
+    panel.run()
+
+    axis = panel.figure.axes[0]
+    assert axis.get_ylabel() == "Temperature (K)"
+
+    for extension in (".png", ".pdf", ".svg"):
+        output = tmp_path / f"plot{extension}"
+        panel.figure.savefig(output, dpi=panel.dpi.value())
+        assert output.stat().st_size > 0
+
+
+def test_a_plot_without_a_quantity_is_refused(window, monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    shown = []
+    monkeypatch.setattr(
+        module.QMessageBox, "critical",
+        lambda *args, **kwargs: shown.append(args[2]),
+    )
+
+    load_run(window, "cp2k")
+    panel = panel_of(window, "Thermodynamic quantities")
+    panel.plotting.currentWidget().quantities.clearSelection()
+    panel.run()
+
+    assert shown and "at least one quantity" in shown[0]
+    assert not panel.figure.axes
+
+
+def test_up_to_four_panels_share_the_window(window):
+    panels = analysis(window)
+    assert panels.count == 1
+
+    for _ in range(4):
+        panels.add.click()
+    assert panels.count == 4
+    assert not panels.add.isEnabled()
+    assert all(panel.isVisibleTo(panels) for panel in panels.panels)
+
+    panels.remove.click()
+    assert panels.count == 3
+    assert not panels.panels[3].isVisibleTo(panels)
+
+
+def test_a_panel_taken_off_the_grid_and_put_back_is_the_same_panel(window):
+    load_run(window, "cp2k")
+    panels = analysis(window)
+    panels.set_count(2)
+    panel = panel_of(window, "Thermodynamic quantities", 1)
+    panel.run()
+    drawn = panel.figure.axes[0].lines[0].get_ydata()
+
+    panels.set_count(1)
+    panels.set_count(2)
+
+    assert panel.figure.axes, "the figure was thrown away"
+    assert (panel.figure.axes[0].lines[0].get_ydata() == drawn).all()
+
+
+def test_removing_a_run_takes_it_out_of_the_panels(window):
+    load_run(window, "cp2k")
+    panel = panel_of(window, "Thermodynamic quantities")
+    assert panel.source.combos[0].count() == 1
+
+    window.session.remove(next(iter(window.session.datasets)))
+
+    assert panel.source.combos[0].count() == 0
+    assert panel.current_dataset() is None
+
+
+def test_the_panels_only_offer_runs_they_can_work_on(window):
+    load_run(window, "cp2k")
+    panel = panel_of(window, "Thermodynamic quantities")
+
+    window.session.datasets["something else"] = type(
+        next(iter(window.session.datasets.values()))
+    )(
+        name="something else", software="cp2k", structure="electronic",
+        files={}, data=None,
+    )
+    panel.refresh_sources()
+
+    assert "something else" not in offered(panel.source.combos[0])
+
+
+def test_the_controls_come_in_two_rows(window):
+    """Processing above plotting, and plotting directly above the picture."""
+    panel = panel_of(window, "Check convergence")
+    column = panel.layout()
+
+    rows = [column.itemAt(i).widget() for i in range(column.count())]
+    assert rows.index(panel.processing) < rows.index(panel.plotting)
+    assert rows.index(panel.plotting) < rows.index(panel.split)
+
+
+def test_the_options_fold_away_when_the_window_is_split_in_four(window):
+    panel = panel_of(window, "Check convergence")
+    assert panel.processing.isVisibleTo(panel)
+
+    analysis(window).set_count(4)
+    assert not panel.processing.isVisibleTo(panel)
+    assert not panel.plotting.isVisibleTo(panel)
+
+    panel.fold.setChecked(True)
+    assert panel.processing.isVisibleTo(panel)
+
+
+# --- the analyses themselves -----------------------------------------------
+
+
+def test_the_analyses_offered_include_every_workflow(window):
+    from d2d.workflows import WORKFLOWS
+
+    panel = analysis(window).panels[0]
+    labels = offered(panel.kind)
+
+    for flow in WORKFLOWS.values():
+        assert flow.label in labels
+
+
+def test_the_convergence_check_runs_and_says_what_it_found(window):
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Check convergence")
+    panel.run()
+
+    assert "temperature" in panel.summary.toPlainText()
+    assert "verdict" in panel.summary.toPlainText()
+    assert len(panel.figure.axes) == 4
+    assert panel.summary.isVisibleTo(panel)
+
+
+def test_what_an_analysis_read_joins_the_runs_the_others_can_use(window):
+    window.session.project_dir = DATA / "cp2k"
+    panel_of(window, "Check convergence").run()
+
+    assert window.session.datasets
+    dataset = next(iter(window.session.datasets.values()))
+    assert dataset.structure == "thermodynamics"
+    assert dataset.data.has("temperature")
+
+
+def test_the_range_the_average_is_taken_over_can_be_changed(window):
+    """The processing row of the convergence check: from where, to where."""
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Check convergence")
+    panel.run()
+
+    options = panel.processing.currentWidget()
+    options.range.first.setText("0.5")
+    options.range.last.setText("0.9")
+    panel.run()
+
+    values = options.values()
+    assert (values["cut"], values["end"]) == (0.5, 0.9)
+    assert "averaged to frame" in panel.summary.toPlainText()
+
+
+def test_a_range_that_is_not_a_number_is_said_rather_than_guessed(window,
+                                                                  monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    shown = []
+    monkeypatch.setattr(
+        module.QMessageBox, "critical",
+        lambda *args, **kwargs: shown.append(args[2]),
+    )
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Check convergence")
+    panel.processing.currentWidget().range.first.setText("halfway")
+    panel.run()
+
+    assert shown and "'auto', a fraction" in shown[0]
+
+
+def test_a_workflow_needing_two_runs_gets_a_menu_each(window):
+    """The snapshots want a trajectory and a thermodynamics; both are found."""
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Snapshots at the average volume")
+
+    assert len(panel.source.combos) == 2
+    assert "trajectory" in offered(panel.source.combos[0])[0]
+    assert "thermodynamics" in offered(panel.source.combos[1])[1]
+    assert offered(panel.source.combos[1])[0] == "(none)", "it is optional"
+
+
+def test_the_snapshots_are_run_and_written_out(window, tmp_path, monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Snapshots at the average volume")
+    panel.processing.currentWidget().count.setValue(3)
+    panel.run()
+
+    assert "average volume" in panel.summary.toPlainText()
+    assert len(panel.figure.axes) == 2
+    assert panel.save_frames.isVisible()
+
+    monkeypatch.setattr(
+        module.QFileDialog, "getSaveFileName",
+        lambda *args, **kwargs: (str(tmp_path / "avgvol"), "xyz (*.xyz)"),
+    )
+    panel._save_frames()
+
+    written = sorted(path.name for path in tmp_path.iterdir()
+                     if path.name.startswith("avgvol"))
+    assert len(written) == 3
+    assert all(name.startswith("avgvol_frame") for name in written)
+
+
+def test_an_analysis_that_makes_no_structures_offers_no_way_to_write_them(window):
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Check convergence")
+    panel.run()
+
+    assert not panel.save_frames.isVisible()
+
+
+def test_switching_analysis_switches_what_is_drawn_on(window):
+    """The figure and the page both stay; only which one is shown changes."""
+    load_run(window, "cp2k")
+    load_files(window, "mol2", "structure",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+
+    panel = panel_of(window, "Thermodynamic quantities")
+    panel.run()
+    assert panel.view.currentWidget() is panel.canvas
+
+    panel = panel_of(window, "Structure in 3D (charges)")
+    panel.run()
+    assert panel.view.currentWidget() is panel.page
+    assert panel.figure.axes, "the figure of the other analysis was thrown away"
+
+
+# --- structures in 3D ------------------------------------------------------
+
+
+def structure_panel(window):
+    return panel_of(window, "Structure in 3D (charges)")
+
+
+def test_a_structure_is_plotted_in_3d_by_its_charges(window):
+    """Load a mol2, press Run: the charges it carries paint the atoms."""
+    load_files(window, "mol2", "structure",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+    panel = structure_panel(window)
+    choose(panel, "benzene_water")
+
+    assert panel.plotting.currentWidget().color_by.currentText() == "charge"
+    panel.run()
+
+    assert "charge (e)" in panel.page.html
+    assert panel.page.path.exists()
+
+
+def test_a_window_that_cannot_draw_a_page_opens_it_instead(window, no_browser):
+    """
+    The plot is drawn whatever Qt WebEngine can do here.
+
+    A machine whose Qt WebEngine crashes on a page - and there are such
+    machines - gets the page in a browser and a note saying so, never a dead
+    panel and never a window brought down.
+    """
+    from d2d.gui import web
+
+    load_files(window, "mol2", "structure",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+    panel = structure_panel(window)
+    choose(panel, "benzene_water")
+    panel.run()
+
+    if web.usable():
+        pytest.skip("this machine draws pages in the window")
+
+    assert len(no_browser) == 1
+    assert no_browser[0].endswith(".html")
+    assert panel.page.note.text(), "the panel says nothing about why"
+
+
+def test_a_bader_analysis_is_plotted_from_the_files_it_was_run_on(window):
+    load_files(window, "bader", "structure",
+               {"acf": DATA / "bader" / "ACF.dat",
+                "topology": DATA / "bader" / "DMPES.pdb"})
+    panel = structure_panel(window)
+    choose(panel, "ACF")
+
+    assert panel.plotting.currentWidget().color_by.currentText() == "bader_charge"
+    panel.run()
+    assert "electrons in the Bader volume" in panel.page.html
+
+
+def test_the_protons_turn_a_bader_run_into_charges_in_the_panel(window):
+    """
+    A Bader analysis counts electrons; the panel asks what to take them off.
+
+    The field is there only for a quantity that is a count: against a charge
+    there is nothing to put back.
+    """
+    load_files(window, "bader", "structure",
+               {"acf": DATA / "bader" / "ACF.dat",
+                "topology": DATA / "bader" / "DMPES.pdb"})
+    panel = structure_panel(window)
+    choose(panel, "ACF")
+    options = panel.plotting.currentWidget()
+
+    assert options.protons.isVisibleTo(options), "no way to give the protons"
+    panel.run()
+    assert "electrons in the Bader volume" in panel.page.html
+
+    options.protons.setText("C=4 H=1 S=6")
+    panel.run()
+    assert "charge (e)" in panel.page.html
+    assert "electrons in the Bader volume" not in panel.page.html
+
+
+def test_the_protons_are_not_asked_for_where_they_mean_nothing(window):
+    load_files(window, "mol2", "structure",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+    panel = structure_panel(window)
+    choose(panel, "benzene_water")
+    options = panel.plotting.currentWidget()
+
+    assert options.color_by.currentText() == "charge"
+    assert not options.protons.isVisibleTo(options)
+
+
+def test_a_structure_without_charges_is_still_drawn(window):
+    """Nothing is expected of a structure here either: elements will do."""
+    load_files(window, "pdb", "structure",
+               {"pdb": DATA / "cp2k" / "FAPbI3_4x4x4.pdb"})
+    panel = structure_panel(window)
+    choose(panel, "FAPbI3_4x4x4")
+
+    assert panel.plotting.currentWidget().color_by.currentText() \
+        == "element (no scale)"
+    panel.run()
+    assert "coloured by element" in panel.page.html
+
+
+def test_the_3d_panel_only_offers_structures(window):
+    load_run(window, "cp2k")
+    load_files(window, "mol2", "structure",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+
+    panel = structure_panel(window)
+    assert offered(panel.source.combos[0]) == ["benzene_water"]
+
+
+def test_which_frame_to_draw_is_a_processing_option(window):
+    load_files(window, "mol2", "trajectory",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+    panel = structure_panel(window)
+    choose(panel, "benzene_water")
+
+    frame = panel.processing.currentWidget().frame
+    assert frame.isEnabled() and frame.maximum() == 1
+
+    frame.setValue(1)
+    panel.run()
+    assert panel.page.html
+
+
+def test_the_page_is_saved_as_the_page_it_is(window, tmp_path, monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    load_files(window, "mol2", "structure",
+               {"mol2": DATA / "mol2" / "benzene_water.mol2"})
+    panel = structure_panel(window)
+    choose(panel, "benzene_water")
+    panel.run()
+
+    output = tmp_path / "charges.html"
+    monkeypatch.setattr(
+        module.QFileDialog, "getSaveFileName",
+        lambda *args, **kwargs: (str(output), "Web page (*.html)"),
+    )
+    panel.save()
+
+    assert output.read_text() == panel.page.html
+
+
+# --- saving a run and reading it back --------------------------------------
+
+
+def test_a_run_can_be_saved_and_loaded_back(window, tmp_path, monkeypatch):
+    """
+    What was parsed once need not be parsed again.
+
+    The left panel writes the run as it stands, and the folder then offers it
+    as the 'd2d' software - no special case anywhere.
+    """
+    from d2d.gui import analysis_tab as module
+
+    load_run(window, "cp2k")
+    name = next(iter(window.session.datasets))
+    panel = left(window)
+    panel.runs.setCurrentRow(0)
+
+    output = tmp_path / ".d2d" / "run.d2d.npz"
+    monkeypatch.setattr(
+        module.QFileDialog, "getSaveFileName",
+        lambda *args, **kwargs: (str(output), ""),
+    )
+    panel.save_run()
+    assert output.exists()
+
+    load_files(window, "d2d", "thermodynamics", {"file": output})
+
+    parsed = window.session.datasets[name].data
+    again = window.session.datasets["run.d2d"].data
+    assert again.available() == parsed.available()
+    assert (again.get("temperature") == parsed.get("temperature")).all()
+
+
+def test_saving_without_a_run_says_so(window, monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    shown = []
+    monkeypatch.setattr(
+        module.QMessageBox, "information",
+        lambda *args, **kwargs: shown.append(args[2]),
+    )
+    left(window).save_run()
+
+    assert shown and "Read a run first" in shown[0]
+
+
+# --- orbitals --------------------------------------------------------------
+
+ORBITALS = Path(
+    "/share/lcbcsrv9/lcbcdata/vasey/01.daint/06.viologen/09.coupling/"
+    "12.ecoupling_project/00.data/01.random_pairs/"
+    "01.cen01_vio142_vio_142_302/01.no_counterions/01.A"
+)
+
+
+def load_orbitals(window):
+    """Load the reference CP2K calculation, skipping where it is not mounted."""
+    files = {"wfn": ORBITALS / "monomer_A-sp-RESTART.wfn",
+             "ao": ORBITALS / "monomer_A-sp-ao_matrices-1_0_1.Log",
+             "topology": ORBITALS / "monomer_A.pdb"}
+    for path in files.values():
+        if not path.exists():
+            pytest.skip("the reference CP2K calculation is not mounted here")
+
+    return load_files(window, "cp2k", "atomic_orbitals", files)
+
+
+def test_the_orbital_roles_are_the_ones_the_parser_asks_for(window):
+    dialog = left(window).by_hand()
+    dialog.software.setCurrentText("cp2k")
+    dialog.structure.setCurrentText("atomic_orbitals")
+
+    assert list(dialog._role_rows) == ["wfn", "ao", "topology"]
+
+
+def test_an_orbital_is_plotted_in_3d_starting_on_the_homo(window):
+    load_orbitals(window)
+    panel = panel_of(window, "Orbitals in 3D")
+    picker = panel.processing.currentWidget()
+
+    assert picker.mo.value() == 37          # the HOMO of this calculation
+    assert "HOMO" in picker.where.text()
+    assert not picker.spin.isEnabled(), "a closed-shell run has one channel"
+
+    panel.run()
+    assert "MO 37 (HOMO)" in panel.page.html
+    assert "weight in MO 37 (HOMO)" in panel.page.html
+
+
+def test_stepping_the_spin_box_moves_to_another_orbital(window):
+    load_orbitals(window)
+    panel = panel_of(window, "Orbitals in 3D")
+    picker = panel.processing.currentWidget()
+
+    picker.mo.setValue(38)
+    assert "LUMO" in picker.where.text()
+
+    panel.run()
+    assert "MO 38 (LUMO)" in panel.page.html
+
+
+def test_the_level_diagram_is_drawn_in_the_figure_panel(window):
+    """The other orbital plot is an ordinary figure, in the same panel grid."""
+    load_orbitals(window)
+    panel = panel_of(window, "Orbital levels")
+
+    assert panel.analysis.canvas == "figure"
+    assert panel.processing.currentWidget().values()["mo"] == 37
+
+    panel.run()
+    axis = panel.figure.axes[0]
+    assert axis.get_ylabel() == "orbital energy (eV)"
+    assert "gap" in axis.get_xlabel()
+    assert panel.view.currentWidget() is panel.canvas
+
+
+def test_the_orbital_panels_only_offer_calculations_with_orbitals(window):
+    load_run(window, "cp2k")
+    load_orbitals(window)
+
+    panel = panel_of(window, "Orbitals in 3D")
+    assert offered(panel.source.combos[0]) == ["monomer_A-sp-RESTART"]
+
+
+# --- the lab deck ----------------------------------------------------------
+
+
+def test_a_project_started_on_the_deck_is_written_out(window, monkeypatch):
+    from d2d.gui import lab_deck_tab as module
+
+    # '+ Project' opens the new project straight away; a test fills it in
+    # instead of a person
+    monkeypatch.setattr(module.ProjectDialog, "exec_", lambda self: None)
+    tab = deck(window)
+    tab.new_project()
+
+    project = window.session.projects.projects[0]
+    project.name = "CO2 reduction"
+    project.status = "Running"
+    window.session.save_project(project)
+
+    again = Projects(window.session.projects.registry)
+    assert [p.name for p in again] == ["CO2 reduction"]
+
+
+def test_the_deck_shows_a_card_per_project(window, tmp_path):
+    from d2d.gui.lab_deck_tab import ProjectCard
+
+    for name in ("first", "second"):
+        window.session.projects.add(name, tmp_path / name)
+    window.session.projects_changed.emit()
+
+    cards = deck(window).findChildren(ProjectCard)
+    assert {card.project.name for card in cards} == {"first", "second"}
+
+
+def test_the_deck_filters_by_status_and_by_search(window):
+    from d2d.gui.lab_deck_tab import ProjectCard
+
+    running = window.session.projects.add("running one")
+    running.status = "Running"
+    window.session.projects.add("planned one")
+    tab = deck(window)
+    tab.refresh()
+
+    tab._on_filter("Running")
+    assert [c.project.name for c in tab.findChildren(ProjectCard)] \
+        == ["running one"]
+
+    tab._on_filter("All")
+    tab._on_search("planned")
+    assert [c.project.name for c in tab.findChildren(ProjectCard)] \
+        == ["planned one"]
+
+
+def test_the_readout_counts_what_is_running_and_what_to_check(window):
+    from PyQt5.QtWidgets import QLabel
+
+    project = window.session.projects.add("a")
+    project.status = "Running"
+    project.jobs = [{"status": "running"}, {"status": "failed"}]
+    project.todos = [{"text": "check the k-points", "done": False}]
+    tab = deck(window)
+    tab.refresh()
+
+    said = [label.text() for label in tab.findChildren(QLabel)]
+
+    assert "PROJECTS RUNNING" in said and "JOBS LIVE" in said
+    assert "of 1" in said, "one project, and it is running"
+    assert "1 failed" in said
+    assert said[said.index("THINGS TO CHECK") + 1] == "1"
+
+
+def test_a_project_deleted_on_the_deck_goes(window, monkeypatch):
+    from d2d.gui import lab_deck_tab as module
+
+    project = window.session.projects.add("gone")
+    monkeypatch.setattr(module.QMessageBox, "question",
+                        lambda *a, **k: module.QMessageBox.Yes)
+    monkeypatch.setattr(module.ProjectDialog, "exec_",
+                        lambda self: self._delete())
+
+    deck(window).open_project(project.id)
+
+    assert len(window.session.projects) == 0
+    assert len(Projects(window.session.projects.registry)) == 0
+
+
+def test_a_deck_is_exported_and_read_back(window, tmp_path, monkeypatch):
+    from d2d.gui import lab_deck_tab as module
+
+    project = window.session.projects.add("npt", tmp_path / "npt")
+    project.log("box still relaxing")
+    window.session.save_project(project)
+
+    written = tmp_path / "deck.json"
+    monkeypatch.setattr(module.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(written), ""))
+    deck(window).export()
+    assert written.exists()
+
+    window.session.projects.remove(project)
+    monkeypatch.setattr(module.QFileDialog, "getOpenFileName",
+                        lambda *a, **k: (str(written), ""))
+    monkeypatch.setattr(module.QMessageBox, "question",
+                        lambda *a, **k: module.QMessageBox.Yes)
+    deck(window).import_projects()
+
+    assert [p.name for p in window.session.projects] == ["npt"]
+    assert window.session.projects.projects[0].notes[0]["text"] \
+        == "box still relaxing"
+
+
+# --- the projects on the left ----------------------------------------------
+
+
+def test_choosing_a_project_reads_its_folder(window, folder_of):
+    folder = folder_of("cp2k")
+    project = window.session.projects.add("cp2k run", folder)
+    window.session.projects_changed.emit()
+    panel = left(window)
+
+    panel.projects.setCurrentIndex(
+        offered(panel.projects).index("cp2k run")
+    )
+
+    assert window.session.project is project
+    assert window.session.project_dir == folder.resolve()
+    assert any(c.software == "cp2k" for c in window.session.found)
+
+
+def test_a_subfolder_of_a_project_can_be_worked_in(window, folder_of,
+                                                   tmp_path):
+    folder_of("gromacs")
+    project = window.session.projects.add("everything", tmp_path)
+    window.session.use(project)
+
+    window.session.use(project, tmp_path / "gromacs")
+
+    assert window.session.project is project, "still the same project"
+    assert window.session.project_dir == (tmp_path / "gromacs").resolve()
+    assert window.session.found[0].software == "gromacs"
+    assert "gromacs" in left(window).where.text()
+
+
+def test_the_runs_of_a_folder_are_listed_read_or_not(window, folder_of):
+    project = window.session.projects.add("cp2k run", folder_of("cp2k"))
+    window.session.use(project)
+    panel = left(window)
+
+    listed = [panel.runs.item(i).text() for i in range(panel.runs.count())]
+    assert listed and all(name.startswith("⟨read⟩") for name in listed)
+
+    panel.runs.setCurrentRow(0)
+    panel._read_item(panel.runs.item(0))
+
+    listed = [panel.runs.item(i).text() for i in range(panel.runs.count())]
+    assert not listed[0].startswith("⟨read⟩")
+    assert len(window.session.datasets) == 1
+
+
+def test_forgetting_a_run_leaves_the_files_alone(window, folder_of):
+    folder = folder_of("cp2k")
+    window.session.use(window.session.projects.add("cp2k run", folder))
+    panel = left(window)
+    panel._read_item(panel.runs.item(0))
+
+    panel.runs.setCurrentRow(0)
+    panel.forget_run()
+
+    assert window.session.datasets == {}
+    assert (folder / "FAPbI3_4x4x4-pbe-npt-1.ener").exists()
+
+
+def test_removing_a_project_leaves_its_folder_alone(window, folder_of,
+                                                    monkeypatch):
+    from d2d.gui import analysis_tab as module
+
+    folder = folder_of("cp2k")
+    window.session.use(window.session.projects.add("cp2k run", folder))
+    monkeypatch.setattr(module.QMessageBox, "question",
+                        lambda *a, **k: module.QMessageBox.Yes)
+
+    left(window).remove_project()
+
+    assert len(window.session.projects) == 0
+    assert folder.is_dir()
+
+
+# --- inputs ----------------------------------------------------------------
+
+
+def inputs(window):
+    return tabs(window).widget(2)
+
+
+def open_deck(window, path=DATA / "cp2k" / "energy.inp"):
+    panel = inputs(window)
+    panel.load(Path(path))
+    return panel
+
+
+def folders(panel):
+    """The run folders the preview offers, as they are read off the tree."""
+    return [panel.made.topLevelItem(i).text(0).rstrip("/")
+            for i in range(panel.made.topLevelItemCount())]
+
+
+def holds(panel, row=0):
+    """What one previewed folder says it would hold."""
+    folder = panel.made.topLevelItem(row)
+    return [folder.child(i).text(0) for i in range(folder.childCount())]
+
+
+def listed(widget):
+    return [widget.item(i).text() for i in range(widget.count())]
+
+
+def test_a_deck_opened_says_what_it_holds(window):
+    panel = open_deck(window)
+
+    assert "energy.inp" in panel.label.text()
+    assert panel.text.toPlainText().startswith("@SET RESTART")
+    assert any("dft-common-params.inc" in name for name in listed(panel.files))
+    assert any(name.startswith("PW_CUTOFF")
+               for name in listed(panel.variables))
+
+
+def test_a_series_is_counted_before_it_is_made(window):
+    panel = open_deck(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("MOTION/MD/TEMPERATURE = 300, 400\n$PW_CUTOFF = 400, 600")
+
+    assert panel.counted.text() == "2 × 2 = 4 runs"
+
+
+def test_a_series_is_previewed_and_then_written_a_folder_deep_each(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    panel = open_deck(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("MOTION/MD/TEMPERATURE = 300, 400\n$PW_CUTOFF = 400, 600")
+    panel.script.setText(str(DATA / "cp2k" / "energy.bash"))
+    panel.preview()
+
+    assert folders(panel) == [
+        "01.temperature300/01.pw_cutoff400",
+        "01.temperature300/02.pw_cutoff600",
+        "02.temperature400/01.pw_cutoff400",
+        "02.temperature400/02.pw_cutoff600",
+    ]
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(module.QMessageBox, "information", lambda *a, **k: None)
+    panel.write_runs()
+
+    folder = tmp_path / "02.temperature400" / "02.pw_cutoff600"
+    assert (folder / "energy.inp").is_file()
+    assert (folder / "energy.bash").is_file()
+    assert "600" in (folder / "energy.inp").read_text()
+
+
+def test_nothing_is_written_until_it_is_asked_for(window, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    panel = open_deck(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("MOTION/MD/TEMPERATURE = 300, 400")
+    panel.preview()
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: "")
+    panel.write_runs()
+
+    assert not [path for path in tmp_path.iterdir() if path.is_dir()]
+
+
+def test_a_run_carries_on_from_the_last_frame_of_a_finished_one(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    finished = tmp_path / "npt"
+    finished.mkdir()
+    (finished / "npt-pos-1.xyz").write_text(
+        '2\nLattice="9.0 0.0 0.0 0.0 9.0 0.0 0.0 0.0 9.0" i = 0\n'
+        "O 0.0 0.0 0.0\nH 1.0 0.0 0.0\n"
+        '2\nLattice="9.0 0.0 0.0 0.0 9.0 0.0 0.0 0.0 9.0" i = 10\n'
+        "O 0.5 0.0 0.0\nH 1.5 0.0 0.0\n"
+    )
+
+    panel = open_deck(window)
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
+    panel.option_widgets["run_type"].setText("GEO_OPT")
+    panel.starts.setChecked(True)
+    panel.from_run.setText(str(finished))
+    panel.preview()
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path / "next"))
+    monkeypatch.setattr(module.QMessageBox, "information", lambda *a, **k: None)
+    panel.write_runs()
+
+    folder = tmp_path / "next" / "geo_opt"
+    assert "0.5" in (folder / "start.xyz").read_text()
+    assert "GEO_OPT" in (folder / "energy.inp").read_text()
+
+
+def test_the_file_a_run_starts_from_can_be_named_rather_than_looked_for(
+        window, tmp_path):
+    """
+    A folder holding several trajectories is not a guess to be made.
+
+    The frame is taken out of the file that was named, and lands in the run
+    folder as the geometry the new deck reads.
+    """
+    finished = tmp_path / "npt"
+    finished.mkdir()
+    (finished / "second-pos-1.xyz").write_text(
+        "2\ni = 0\nO 0.0 0.0 0.0\nH 1.0 0.0 0.0\n"
+        "2\ni = 10\nO 0.7 0.0 0.0\nH 1.7 0.0 0.0\n"
+    )
+    (finished / "npt-pos-1.xyz").write_text(
+        "2\ni = 0\nO 0.0 0.0 0.0\nH 1.0 0.0 0.0\n")
+
+    panel = open_deck(window)
+    panel.starts.setChecked(True)
+    panel.from_run.setText(str(finished))
+    panel.from_file.setText(str(finished / "second-pos-1.xyz"))
+    panel.preview()
+
+    started, = [a for a in panel.runs[0].attachments if a.name == "start.xyz"]
+    assert "0.7" in started.text
+
+
+def test_a_mistake_in_the_series_is_said_rather_than_raised(window, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    said = []
+    monkeypatch.setattr(module.QMessageBox, "warning",
+                        lambda _self, _title, message, *a: said.append(message))
+
+    panel = open_deck(window)
+    panel.starts.setChecked(True)
+    panel.from_run.setText(str(DATA / "does-not-exist"))
+    panel.preview()
+
+    assert said and not panel.write.isEnabled()
+
+
+def test_several_things_can_be_varied_together_instead_of_nested(window):
+    panel = open_deck(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText(
+        "MOTION/MD/TEMPERATURE = 300, 400\n$PW_CUTOFF = 400, 600")
+    panel.together.setChecked(True)
+
+    assert panel.counted.text() == "2 + 2 together = 2 runs"
+
+    panel.preview()
+
+    assert folders(panel) == ["01.temperature300-pw_cutoff400",
+                             "02.temperature400-pw_cutoff600"]
+
+
+def test_lines_of_different_lengths_varied_together_are_said_not_guessed(
+        window, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    said = []
+    monkeypatch.setattr(module.QMessageBox, "warning",
+                        lambda _self, _title, message, *a: said.append(message))
+
+    panel = open_deck(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText(
+        "MOTION/MD/TEMPERATURE = 300, 400, 500\n$PW_CUTOFF = 400, 600")
+    panel.together.setChecked(True)
+    panel.preview()
+
+    assert said and "same number of values" in said[0]
+    assert not panel.write.isEnabled()
+
+
+def test_a_file_added_by_hand_goes_into_every_run_folder(window, tmp_path,
+                                                         monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    topology = tmp_path / "system.psf"
+    topology.write_text("PSF\n")
+
+    panel = open_deck(window)
+    panel.add_file(topology)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("MOTION/MD/TEMPERATURE = 300, 400")
+    panel.preview()
+
+    assert "system.psf" in holds(panel)
+    assert "system.psf" in holds(panel, 1)
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path / "next"))
+    monkeypatch.setattr(module.QMessageBox, "information", lambda *a, **k: None)
+    panel.write_runs()
+
+    assert (tmp_path / "next" / "02.temperature400" / "system.psf").is_file()
+
+
+def test_a_file_of_the_deck_cannot_be_written_over_by_one_added(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    said = []
+    monkeypatch.setattr(module.QMessageBox, "warning",
+                        lambda _self, _title, message, *a: said.append(message))
+
+    clashing = tmp_path / "subsys.inc"
+    clashing.write_text("&SUBSYS\n&END SUBSYS\n")
+
+    panel = open_deck(window)
+    panel.add_file(clashing)
+
+    assert said and panel.extras == []
+
+
+def test_the_launcher_is_listed_with_the_rest_of_the_run_folder(window):
+    panel = open_deck(window)
+    panel.script.setText(str(DATA / "cp2k" / "energy.bash"))
+
+    assert any("energy.bash" in name for name in listed(panel.files))
+
+    panel.files.setCurrentRow(panel.files.count() - 1)
+
+    assert panel.viewing.text().endswith("energy.bash")
+    assert "#SBATCH" in panel.text.toPlainText()
+
+
+def test_a_file_of_a_run_can_be_read_before_any_of_it_is_written(window):
+    panel = open_deck(window)
+    panel.script.setText(str(DATA / "cp2k" / "energy.bash"))
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("MOTION/MD/TEMPERATURE = 300, 400")
+    panel.preview()
+
+    assert holds(panel)[0] == "energy.inp"
+    assert "energy.bash" in holds(panel)
+
+    folder = panel.made.topLevelItem(0)
+    panel.made.setCurrentItem(folder.child(holds(panel).index("energy.bash")))
+
+    assert panel.viewing.text() == "01.temperature300/energy.bash"
+    assert "#SBATCH" in panel.text.toPlainText()
+
+    # the temperature this series varies lives in an included file, and the
+    # only way to see it changed is to be able to open that file
+    panel.made.setCurrentItem(folder.child(holds(panel).index("motion-md-npt.inc")))
+
+    assert "TEMPERATURE 300" in panel.text.toPlainText()
+
+    panel.made.setCurrentItem(folder)
+
+    assert panel.viewing.text() == "01.temperature300/energy.inp"
+
+
+def test_a_file_clicked_in_the_project_goes_into_the_field_that_asked_for_it(
+        window):
+    panel = open_deck(window)
+    script = DATA / "cp2k" / "energy.bash"
+
+    panel._aim(True, panel._pickers[0],
+               lambda path: panel.script.setText(str(path)), False)
+    panel._picked(script)
+
+    assert panel.script.text() == str(script)
+    assert panel._take is None            # armed for one file, and only one
+
+
+def test_a_file_can_be_picked_by_double_click_as_readily_as_by_click(window):
+    """
+    Qt sends the click of a double click first, then the double click.
+
+    Both halves land on a field that was armed, so taking a file has to be
+    worth doing twice - and the second half must not be read as something
+    else, which for a deck would mean opening it out from under the field
+    that asked for it.
+    """
+    panel = open_deck(window)
+    structures = [DATA / "cp2k" / "energy.inp", DATA / "cp2k" / "energy_run.inp"]
+
+    panel._aim(True, panel._pickers[0], panel._add_structure, True)
+    for path in structures:
+        panel._on_tree_clicked(panel.model.index(str(path)))
+        panel._on_tree_double_clicked(panel.model.index(str(path)))
+
+    line, = panel.vary.toPlainText().splitlines()
+    assert line.count(str(structures[0])) == 1
+    assert line.count(str(structures[1])) == 1
+    assert panel._take is not None        # several were asked for, so it stays
+
+
+def test_a_folder_clicked_in_the_project_is_the_run_to_start_from(window,
+                                                                  tmp_path):
+    """
+    A field that wants a folder takes one, clicked or double-clicked.
+
+    The run a continuation starts from is a folder, and looking one up in a
+    dialog when it is already in the tree is the tab failing to be a window.
+    """
+    finished = tmp_path / "npt"
+    finished.mkdir()
+    (finished / "npt-pos-1.xyz").write_text(
+        "2\ni = 0\nO 0.0 0.0 0.0\nH 1.0 0.0 0.0\n")
+
+    panel = open_deck(window)
+    panel.run_picker.setChecked(True)
+    panel._on_tree_clicked(panel.model.index(str(finished)))
+    panel._on_tree_double_clicked(panel.model.index(str(finished)))
+
+    assert panel.from_run.text() == str(finished)
+    assert panel._take is None
+    assert "npt-pos-1.xyz" in panel.found.text(), "and what it holds is said"
+
+
+def test_a_file_clicked_for_it_is_taken_as_the_folder_it_sits_in(window,
+                                                                 tmp_path):
+    """Reaching for a run by the trajectory that names it is the same reach."""
+    finished = tmp_path / "npt"
+    finished.mkdir()
+    (finished / "npt-pos-1.xyz").write_text(
+        "2\ni = 0\nO 0.0 0.0 0.0\nH 1.0 0.0 0.0\n")
+
+    panel = open_deck(window)
+    panel.run_picker.setChecked(True)
+    panel._on_tree_clicked(panel.model.index(str(finished / "npt-pos-1.xyz")))
+
+    assert panel.from_run.text() == str(finished)
+
+
+def test_a_motion_block_is_kept_under_a_name_and_offered_again(
+        window, tmp_path, monkeypatch):
+    """
+    A block saved once is there the next time the window is opened.
+
+    Which is the whole point of saving it: what goes in a &GEO_OPT is set up
+    once and used for years, and a tab that made somebody find the file again
+    every time would not be worth the folder it writes.
+    """
+    from d2d.gui import inputs_tab as module
+
+    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    monkeypatch.setattr(module, "_ask", lambda *a, **k: ("npt 350 K", True))
+
+    panel = open_deck(window)
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
+    panel.option_widgets["motion"].setEditText(
+        str(DATA / "cp2k" / "motion-md-npt.inc"))
+    panel.save_motion()
+
+    kept = tmp_path / "home" / "motion" / "npt-350-K.inc"
+
+    assert kept.is_file()
+    assert offered(panel.option_widgets["motion"]) == ["", "npt-350-K"]
+    assert panel._options()["motion"] == str(kept)
+
+    # and the same list is what the next window is built with
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Same deck"))
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
+
+    assert offered(panel.option_widgets["motion"]) == ["", "npt-350-K"]
+
+
+def test_the_motion_of_the_open_deck_is_what_is_saved_when_nothing_is_named(
+        window, tmp_path, monkeypatch):
+    """The run set up by hand, kept as the template it already is."""
+    from d2d.gui import inputs_tab as module
+
+    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    monkeypatch.setattr(module, "_ask", lambda *a, **k: ("as it was", True))
+
+    panel = open_deck(window)
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
+    panel.save_motion()
+
+    kept = tmp_path / "home" / "motion" / "as-it-was.inc"
+
+    assert kept.read_text().startswith("&MOTION")
+    assert "&MD" in kept.read_text()
+
+
+def test_a_saved_block_can_be_taken_away_and_a_file_of_your_own_cannot(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    monkeypatch.setattr(module, "_ask", lambda *a, **k: ("npt", True))
+    monkeypatch.setattr(module.QMessageBox, "question",
+                        lambda *a, **k: module.QMessageBox.Yes)
+    said = []
+    monkeypatch.setattr(module.QMessageBox, "information",
+                        lambda _self, _title, message, *a: said.append(message))
+
+    panel = open_deck(window)
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
+    box = panel.option_widgets["motion"]
+
+    box.setEditText(str(DATA / "cp2k" / "motion-md-npt.inc"))
+    panel.remove_motion()
+
+    assert said and "not one of the saved blocks" in said[0]
+    assert (DATA / "cp2k" / "motion-md-npt.inc").is_file()
+
+    box.setEditText(str(DATA / "cp2k" / "motion-md-npt.inc"))
+    panel.save_motion()
+    panel.remove_motion()
+
+    assert not (tmp_path / "home" / "motion" / "npt.inc").exists()
+    assert offered(box) == [""]
+
+
+def test_the_motion_blocks_offered_are_the_ones_the_project_keeps(window,
+                                                                  tmp_path,
+                                                                  monkeypatch):
+    """
+    Nothing scientific is shipped, so the menu is whatever you have written.
+
+    A blank entry comes first, and means the section is made empty and CP2K's
+    own defaults apply - which is said in the run's notes rather than left to
+    be discovered in the output.
+    """
+    import shutil
+
+    from d2d.gui import inputs_tab as module
+
+    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    project = tmp_path / "project"
+    (project / "motion").mkdir(parents=True)
+    for name in ("energy.inp", "dft-common-params.inc", "motion-md-npt.inc",
+                 "subsys.inc", "xc-pbe.inc"):
+        shutil.copy(DATA / "cp2k" / name, project)
+    (project / "motion" / "motion-geoopt.inc").write_text(
+        "&MOTION\n  &GEO_OPT\n    OPTIMIZER BFGS\n  &END GEO_OPT\n&END MOTION\n")
+
+    window.session.use(window.session.projects.add("p", project))
+    panel = open_deck(window, project / "energy.inp")
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
+    panel.option_widgets["run_type"].setText("GEO_OPT")
+
+    box = panel.option_widgets["motion"]
+    named = "motion-geoopt" + module.HERE
+    assert offered(box) == ["", named]
+
+    panel.preview()
+    assert any("CP2K's own defaults" in note for note in panel.runs[0].notes)
+
+    box.setCurrentIndex(box.findText(named))
+    assert panel._options()["motion"] == str(project / "motion" / "motion-geoopt.inc")
+
+    panel.preview()
+    run = panel.runs[0]
+
+    # the deck keeps its motion in an .inc, so the run folder includes the new
+    # one rather than holding a 'motion-md-npt.inc' full of geometry optimisation
+    assert "motion-geoopt.inc" in holds(panel)
+    assert "motion-md-npt.inc" not in holds(panel)
+    assert run.deck["MOTION/GEO_OPT/OPTIMIZER"] == "BFGS"
+    assert not run.notes
+
+
+def test_changing_recipe_does_not_leave_a_dead_picker_behind(window):
+    """The recipe form is rebuilt, and its '←' goes with it."""
+    panel = open_deck(window)
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
+    motion_picker = panel._form_pickers[0]
+    motion_picker.setChecked(True)
+
+    assert panel._take is not None
+
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Same deck"))
+
+    assert panel._take is None
+    assert motion_picker not in panel._pickers
+    # and the tree still works, rather than reaching for a widget that is gone
+    panel._on_tree_clicked(panel.model.index(str(DATA / "cp2k" / "energy.inp")))
+    assert "energy.inp" in panel.label.text()
+
+
+def test_the_tree_stays_on_the_project_whatever_folder_is_being_worked_in(
+        window, folder_of):
+    """
+    The Analysis tab narrowing to a run folder must not strand this one.
+
+    The tree is rooted at the project throughout, and 'Whole project' puts the
+    working folder back where it started.
+    """
+    folder = folder_of("cp2k")
+    project = window.session.projects.add("cp2k run", folder.parent)
+    window.session.use(project)
+
+    panel = inputs(window)
+    window.session.use(project, folder)
+
+    assert panel.model.rootPath() == str(folder.parent)
+    assert folder.name in panel.where.text()
+
+    panel._use_project_folder()
+
+    assert window.session.project_dir == folder.parent
+    assert "the project folder" in panel.where.text()

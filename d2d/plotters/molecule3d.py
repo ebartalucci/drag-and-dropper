@@ -97,6 +97,10 @@ def molecule_html(
     background: str = "white",
     height: str = "220px",
     javascript: str = "auto",
+    animate: bool = False,
+    side_plot: str | None = None,
+    side_markers=None,
+    max_frames: int = 200,
 ) -> str:
     """
     The page showing `structure` in 3D, as one self-contained string of HTML.
@@ -168,6 +172,26 @@ def molecule_html(
     The HTML of the page, which `view_molecule` writes out and the window
     shows in place.
     """
+    # A trajectory animates; the reference frame (colours, bonds, cell, per-atom
+    # info - the things that do not change along the run) is the one asked for.
+    # Animation is skipped for a single structure or one frame. A long run is
+    # subsampled to `max_frames` so the page stays small and playback smooth -
+    # every atom of every frame would otherwise be written into it.
+    trajectory = structure if (animate and hasattr(structure, "frames")
+                               and len(structure) > 1) else None
+    if trajectory is not None:
+        # keep the page within a coordinate budget: a big system gets fewer
+        # frames than a small one, so a 5000-atom run does not blow up
+        n_atoms = trajectory.frames[0].n_atoms or 1
+        cap = max(2, min(max_frames, 150_000 // n_atoms))
+        keep = _frame_indices(len(trajectory), cap)
+        multiframe = "".join(_xyz_block(trajectory.frames[i]) for i in keep)
+        n_frames = len(keep)
+        if side_markers is not None:
+            side_markers = [side_markers[i] for i in keep if i < len(side_markers)]
+    else:
+        multiframe, n_frames = None, 1
+
     structure = _frame_of(structure, frame)
     if structure.positions is None:
         raise ValueError(
@@ -193,6 +217,11 @@ def molecule_html(
         "info": _atom_descriptions(structure, name, text, notes),
         "text": text,
         "hint": "hover an atom",
+        "animated": trajectory is not None,
+        "trajectory": multiframe,
+        "nframes": n_frames,
+        "side_plot": side_plot,
+        "side_markers": side_markers,
     }
 
     return _page(
@@ -482,6 +511,62 @@ def _xyz_block(structure: Structure) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _multiframe_xyz(trajectory) -> str:
+    """Every frame as one multi-frame xyz string, which 3Dmol.js animates."""
+    return "".join(_xyz_block(frame) for frame in trajectory.frames)
+
+
+def _frame_indices(n: int, cap: int) -> list[int]:
+    """`cap` frame indices spread evenly over a run of `n`, first and last kept."""
+    if n <= cap:
+        return list(range(n))
+    import numpy as np
+    return sorted({int(i) for i in np.linspace(0, n - 1, cap).round()})
+
+
+def render_side_plot(y, label: str, xlabel: str = "frame"):
+    """
+    A small line plot of a per-frame quantity, for the panel beside a 3D
+    trajectory, plus where each frame's point sits in it.
+
+    Returns (image, markers): `image` is a self-contained PNG data URI, and
+    `markers` is one [x, y] per frame in fractions of the image (origin top
+    left), so the page can put a dot on the point of the frame being shown.
+    """
+    import base64
+    import io
+
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    from .style import PLOT_STYLE
+
+    y = np.asarray(y, dtype=float)
+    x = np.arange(len(y))
+    with plt.style.context(PLOT_STYLE):
+        # a portrait-leaning shape fills the tall side panel with little white
+        fig, ax = plt.subplots(figsize=(3.4, 3.8), dpi=100)
+        ax.plot(x, y, lw=1.4)
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(label)
+        fig.tight_layout(pad=0.6)
+        fig.canvas.draw()                        # finalise the layout to read positions off
+
+        w = fig.get_size_inches()[0] * fig.dpi
+        h = fig.get_size_inches()[1] * fig.dpi
+        markers = []
+        for xi, yi in zip(x, y):
+            px, py = ax.transData.transform((xi, yi))
+            markers.append([px / w, 1 - py / h])  # image origin is the top left
+
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", dpi=100)  # no tight bbox: keep w x h
+        plt.close(fig)
+
+    uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    return uri, markers
+
+
 def _symbols(structure: Structure) -> list[str]:
     """
     A chemical symbol per atom, 'X' where nothing names one.
@@ -698,7 +783,19 @@ _CSS = """
  #bar{padding:8px 12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;
       border-bottom:1px solid #ddd;flex:0 0 auto}
  #title{font-weight:600}
- #viewer{width:100%;flex:1 1 auto;min-height:HEIGHT;position:relative}
+ #stage{display:flex;flex:1 1 auto;min-height:HEIGHT;overflow:hidden}
+ #viewer{flex:1 1 auto;min-height:HEIGHT;position:relative}
+ #side{flex:0 0 32%;position:relative;border-left:1px solid #ddd;display:none;
+       align-items:flex-start;justify-content:center;background:#fff;padding:6px;
+       box-sizing:border-box;overflow:hidden}
+ #sideimg{width:100%;height:auto;max-height:100%;object-fit:contain}
+ #marker{position:absolute;width:13px;height:13px;margin:-6.5px 0 0 -6.5px;
+         border-radius:50%;border:2px solid #d62728;
+         background:rgba(214,39,40,.35);pointer-events:none;display:none}
+ #controls{display:none;gap:10px;align-items:center;padding:6px 12px;
+           border-top:1px solid #ddd;flex:0 0 auto;flex-wrap:wrap}
+ #controls .spacer{flex:1 1 auto}
+ #slider{flex:1 1 160px;max-width:320px}
  #info{font-family:monospace;font-size:13px;white-space:pre;padding:6px 12px;
        background:#f4f4f4;border-top:1px solid #ddd;flex:0 0 auto}
  .ramp{width:130px;height:12px;border:1px solid #ccc;display:inline-block;
@@ -743,7 +840,11 @@ if (typeof $3Dmol === "undefined") {
 if (viewer !== null) draw();
 
 function draw() {
-viewer.addModel(DATA.xyz, "xyz");
+if (DATA.animated) {
+  viewer.addModelsAsFrames(DATA.trajectory, "xyz");   // one model, many frames
+} else {
+  viewer.addModel(DATA.xyz, "xyz");
+}
 const atoms = viewer.selectedAtoms({});
 const index = a => (a.index !== undefined ? a.index : a.serial);
 
@@ -797,7 +898,79 @@ document.getElementById("png").onclick = () => {
 };
 
 frame();
-window.addEventListener("resize", () => { viewer.resize(); });
+if (DATA.animated) animation();
+if (DATA.side_plot) sidePlot();
+window.addEventListener("resize", () => {
+  viewer.resize();
+  if (DATA.animated) placeMarker(window.currentFrame || 0);
+});
+}
+
+// --- trajectory playback ---------------------------------------------------
+
+function animation() {
+  const controls = document.getElementById("controls");
+  const slider = document.getElementById("slider");
+  const counter = document.getElementById("counter");
+  const play = document.getElementById("play");
+  const n = DATA.nframes;
+  let current = 0, timer = null;
+  controls.style.display = "flex";
+  slider.max = n - 1;
+  window.currentFrame = 0;
+
+  function show(i) {
+    current = window.currentFrame = i;
+    const done = viewer.setFrame(i);
+    if (done && done.then) done.then(() => viewer.render()); else viewer.render();
+    slider.value = i;
+    counter.textContent = "frame " + i + " / " + (n - 1);
+    placeMarker(i);
+  }
+  function stop() { if (timer) { clearInterval(timer); timer = null; }
+                    play.innerHTML = "&#9654; play"; }
+  function start() {
+    play.innerHTML = "&#10073;&#10073; pause";
+    timer = setInterval(() => show(current + 1 >= n ? 0 : current + 1), 120);
+  }
+  play.onclick = () => (timer ? stop() : start());
+  slider.oninput = () => { stop(); show(parseInt(slider.value, 10)); };
+
+  document.getElementById("selframe").onclick = () => {
+    window.selectedFrame = current;
+    note("selected frame " + current);
+  };
+  document.getElementById("sendto").onclick = () => {
+    window.selectedFrame = current;
+    note("input generation not available yet - frame " + current + " is held for it");
+  };
+  show(0);
+}
+
+function note(text) { document.getElementById("framenote").textContent = text; }
+
+// --- the synced side plot --------------------------------------------------
+
+function sidePlot() {
+  const side = document.getElementById("side");
+  const img = document.getElementById("sideimg");
+  side.style.display = "flex";
+  img.onload = () => placeMarker(window.currentFrame || 0);
+  img.src = DATA.side_plot;
+}
+
+function placeMarker(i) {
+  if (!DATA.side_markers) return;
+  const j = Math.min(i, DATA.side_markers.length - 1);
+  const m = DATA.side_markers[j];
+  if (!m) return;
+  const img = document.getElementById("sideimg");
+  const marker = document.getElementById("marker");
+  const side = document.getElementById("side").getBoundingClientRect();
+  const box = img.getBoundingClientRect();
+  marker.style.left = (box.left - side.left + m[0] * box.width) + "px";
+  marker.style.top = (box.top - side.top + m[1] * box.height) + "px";
+  marker.style.display = "block";
 }
 """
 
@@ -813,7 +986,19 @@ __SCRIPT__
   <button id="reset">reset view</button>
   <button id="png">png</button>
 </div>
-<div id="viewer"></div>
+<div id="stage">
+  <div id="viewer"></div>
+  <div id="side"><img id="sideimg" alt="side plot"><div id="marker"></div></div>
+</div>
+<div id="controls">
+  <button id="play">&#9654; play</button>
+  <input type="range" id="slider" min="0" value="0">
+  <span id="counter"></span>
+  <span class="spacer"></span>
+  <button id="selframe">select current frame</button>
+  <button id="sendto">send to&hellip;</button>
+  <span id="framenote" class="note"></span>
+</div>
 <div id="info"></div>
 <script>const DATA = __DATA__;</script>
 <script>__JS__</script>

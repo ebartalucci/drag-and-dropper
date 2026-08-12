@@ -47,12 +47,13 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from . import bader, cp2k, gromacs, lammps, saved, structures
+from . import bader, cp2k, gromacs, lammps, qe, saved, structures, vasp
 
 # which module a code's parsers live in, for whatever else it says about
 # itself; `FILES` (what its files are called) is read from here.
 _MODULES = {
     "cp2k": cp2k, "lammps": lammps, "gromacs": gromacs, "bader": bader,
+    "vasp": vasp, "qe": qe,
     "xyz": structures, "pdb": structures, "mol2": structures,
     "dcd": structures, "d2d": saved,
 }
@@ -69,6 +70,11 @@ PARSERS = {
     ("cp2k", "atomic_orbitals"): cp2k.atomic_orbitals,
     ("lammps", "trajectory"): lammps.trajectory,
     ("bader", "structure"): bader.structure,
+
+    # a run's band structure and/or density of states, per code
+    ("vasp", "electronic"): vasp.electronic,
+    ("cp2k", "electronic"): cp2k.electronic,
+    ("qe", "electronic"): qe.electronic,
 
     # the formats no code owns
     ("xyz", "structure"): structures.xyz_structure,
