@@ -16,9 +16,11 @@ leaving it. base_writer holds the registry, exactly as base_parser does for
 the readers.
 """
 from .base_writer import WRITERS, available, kind_of, save, write
+from .common import read_electronic_structure, write_electronic_structure
 from .structures import write_frames, write_pdb, write_xyz
 
 __all__ = [
     "save", "write", "available", "kind_of", "WRITERS",
     "write_frames", "write_xyz", "write_pdb",
+    "read_electronic_structure", "write_electronic_structure",
 ]

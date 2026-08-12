@@ -1,7 +1,55 @@
-from d2d.core.electronic import Structure, ElectronicStructure, SpinType, BandStructure
+from __future__ import annotations
+
+from d2d.core.electronic import Structure, ElectronicStructure, SpinType, BandStructure, DensityOfStates
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
+
+# What a VASP run's files are usually called, per core data structure it fills.
+# Everything an electronic-structure plot needs lives in the one vasprun.xml.
+FILES = {
+    "electronic": {"vasprun": "vasprun.xml"},
+}
+
+
+def electronic(vasprun, *, convert_units: bool = True) -> ElectronicStructure:
+    """
+    A VASP run's electronic structure from its vasprun.xml: the band structure,
+    the density of states, or both - whichever the file holds - in one
+    ElectronicStructure. This is what `parse("vasp", "electronic", ...)` calls,
+    and what the GUI's band-structure and DOS analyses draw.
+
+    `convert_units` is accepted for a uniform parser signature; VASP already
+    writes energies in eV, the canonical unit, so there is nothing to convert.
+    """
+    path = Path(vasprun)
+    if path.is_dir():
+        path = path / "vasprun.xml"
+    if not path.exists():
+        raise FileNotFoundError(f"Cannot find vasprun.xml at: {path}")
+
+    # A band run has no <dos> and a DOS run no band path, so each half is
+    # optional; only a file with neither is an error the caller should see.
+    try:
+        result = read_bands(path)
+    except (ValueError, RuntimeError, KeyError, IndexError):
+        result = None
+    try:
+        dos_result = read_dos(path)
+    except (ValueError, RuntimeError, KeyError, IndexError):
+        dos_result = None
+
+    if result is None and dos_result is None:
+        raise ValueError(
+            f"{path} holds neither a band structure nor a density of states "
+            "to read."
+        )
+    if result is None:
+        return dos_result
+    if dos_result is not None:
+        result.dos = dos_result.dos
+    return result
+
 
 def read_bands(path: str | Path) -> ElectronicStructure:
     """
@@ -57,8 +105,69 @@ def read_bands(path: str | Path) -> ElectronicStructure:
     )
 
 
+def read_dos(path: str | Path) -> ElectronicStructure:
+    """
+    Parse a vasprun.xml and return an ElectronicStructure containing a fully
+    populated DensityOfStates: total DOS always, plus per-atom per-orbital
+    projected DOS (DensityOfStates.projected) when the run used LORBIT in
+    {10, 11, 12}. With LORBIT unset/0, `projected` comes back as {}.
+
+    DensityOfStates.total's first axis is whatever VASP wrote as DOS "spin"
+    sets: 2 for ISPIN=2 (up/down), but 4 for LNONCOLLINEAR/LSORBIT runs
+    (total charge DOS, then mx/my/mz magnetization-resolved DOS - not spin
+    up/down). For a plain total DOS in that case, use total[0].
+    """
+    path = Path(path)
+    if path.is_dir():
+        path = path / "vasprun.xml"
+    if not path.exists():
+        raise FileNotFoundError(f"Cannot find vasprun.xml at: {path}")
+
+    tree = ET.parse(path)
+    root = tree.getroot()
+
+    dos_block = _find_dos_block(root)
+    energies, total = _parse_dos_total(dos_block)
+    species, positions, cell = _parse_structure(root)
+    projected = _parse_dos_partial(dos_block, species)
+    efermi = _parse_efermi(root)
+
+    structure = Structure(
+        species=species,
+        positions=positions,
+        cell=cell,
+        pbc=(True, True, True),
+    )
+
+    dos = DensityOfStates(
+        energies=energies,
+        total=total,
+        projected=projected,
+        fermi_energy=efermi,
+    )
+
+    return ElectronicStructure(
+        structure=structure,
+        energy=_parse_total_energy(root),
+        fermi_level=efermi,
+        spin_type=_parse_spin_type(root),
+        dos=dos,
+        converged=_parse_converged(root),
+        metadata={"source": str(path), "code": "VASP"},
+    )
+
+
 def _text_to_floats(text):
     return [float(x) for x in text.split()]
+
+
+def _safe_float(token: str) -> float:
+    """float(token), or NaN for VASP's fixed-width column-overflow markers
+    (a run of '*') instead of raising."""
+    try:
+        return float(token)
+    except ValueError:
+        return float("nan")
 
 
 def _parse_recip_lattice(root) -> np.ndarray:
@@ -215,13 +324,134 @@ def _parse_spin_type(root) -> SpinType:
 
 
 def _parse_structure(root) -> tuple[list, np.ndarray, np.ndarray]:
-    """Returns species, positions, cell from finalpos."""
-    ...
+    """Returns species, cartesian positions (Å), and cell (3,3, Å) from finalpos."""
+    species = []
+    for atominfo in root.iter("atominfo"):
+        for arr in atominfo.findall("array"):
+            if arr.get("name") == "atoms":
+                for rc in arr.find("set").findall("rc"):
+                    species.append(rc.find("c").text.strip())
+        if species:
+            break
+
+    cell = None
+    positions_frac = []
+    for struct in root.iter("structure"):
+        if struct.get("name") == "finalpos":
+            for v in struct.find("crystal").findall("varray"):
+                if v.get("name") == "basis":
+                    cell = np.array([_text_to_floats(row.text) for row in v.findall("v")])
+            pos_varray = struct.find("varray")   # direct child, holds fractional positions
+            positions_frac = [_text_to_floats(row.text) for row in pos_varray.findall("v")]
+            break
+
+    positions_frac = np.array(positions_frac)
+    positions = positions_frac @ cell if cell is not None else positions_frac
+    return species, positions, cell
+
 
 def _parse_total_energy(root) -> float:
-    ...
+    """Return the total free energy (e_fr_energy) of the final ionic step, in eV."""
+    energy = 0.0
+    for calc in root.iter("calculation"):
+        for en in calc.findall("energy"):
+            for i in en.findall("i"):
+                if i.get("name") == "e_fr_energy":
+                    energy = float(i.text)
+    return energy
+
 
 def _parse_converged(root) -> bool:
-    ...
+    """Best-effort check: the final ionic step's SCF loop finished before
+    hitting the NELM electronic-step limit."""
+    nelm = None
+    for params in root.iter("parameters"):
+        for i in params.iter("i"):
+            if i.get("name") == "NELM":
+                nelm = int(i.text)
+
+    calculations = list(root.iter("calculation"))
+    if nelm is None or not calculations:
+        return True
+
+    n_scsteps = len(calculations[-1].findall("scstep"))
+    return n_scsteps < nelm
+
+
+def _find_dos_block(root):
+    """Locate the <dos> block (total + optional partial DOS) in <calculation>."""
+    for calc in root.iter("calculation"):
+        dos_block = calc.find("dos")
+        if dos_block is not None:
+            return dos_block
+    raise RuntimeError(
+        "No <dos> block found in vasprun.xml - rerun VASP with ICHARG/NEDOS set "
+        "up for a DOS calculation."
+    )
+
+
+def _parse_dos_total(dos_block) -> tuple[np.ndarray, np.ndarray]:
+    """Returns energies (N_dos,) and total DOS (Nspin, N_dos) from <dos><total>.
+
+    VASP's fixed-width DOS output sometimes overflows a column into a run of
+    '*' (typically the cumulative "integrated" column at large values) - we
+    only ever float-convert the "energy"/"total" columns we actually need, so
+    that never matters; if it ever hits a column we do read, it becomes NaN
+    instead of aborting the whole parse.
+    """
+    total_el = dos_block.find("total")
+    if total_el is None:
+        raise RuntimeError("<dos> block has no <total> DOS.")
+
+    fields = [f.text.strip() for f in total_el.find("array").findall("field")]
+    energy_idx = fields.index("energy")
+    total_idx = fields.index("total")
+
+    energies = None
+    spin_totals = []
+    for spin_set in total_el.find("array").find("set").findall("set"):
+        energy_col, total_col = [], []
+        for r in spin_set.findall("r"):
+            tokens = r.text.split()
+            energy_col.append(_safe_float(tokens[energy_idx]))
+            total_col.append(_safe_float(tokens[total_idx]))
+        if energies is None:
+            energies = energy_col
+        spin_totals.append(total_col)
+
+    return np.array(energies), np.array(spin_totals)
+
+
+def _parse_dos_partial(dos_block, species: list[str]) -> dict:
+    """
+    Returns {"<species><1-based ion index>": {orbital_name: (Nspin, N_dos)}}
+    from <dos><partial>, or {} if the run didn't have LORBIT set to emit it.
+    Orbital names are whatever VASP wrote as <field> (s, p_y, d_xy, ... -
+    varies with LORBIT), so this needs no changes as LORBIT increases detail.
+    """
+    partial_el = dos_block.find("partial")
+    if partial_el is None:
+        return {}
+
+    fields = [f.text.strip() for f in partial_el.find("array").findall("field")]
+    orbital_fields = [f for f in fields if f != "energy"]
+    orbital_idx = {f: i for i, f in enumerate(fields) if f != "energy"}
+
+    projected = {}
+    ion_sets = partial_el.find("array").find("set").findall("set")   # one per ion
+    for ion_i, ion_set in enumerate(ion_sets):
+        label = f"{species[ion_i]}{ion_i + 1}" if ion_i < len(species) else f"ion{ion_i + 1}"
+        orbitals = {name: [] for name in orbital_fields}
+        for spin_set in ion_set.findall("set"):   # one per spin channel
+            spin_cols = {name: [] for name in orbital_fields}
+            for r in spin_set.findall("r"):
+                tokens = r.text.split()
+                for name in orbital_fields:
+                    spin_cols[name].append(_safe_float(tokens[orbital_idx[name]]))
+            for name in orbital_fields:
+                orbitals[name].append(spin_cols[name])
+        projected[label] = {name: np.array(vals) for name, vals in orbitals.items()}  # (Nspin, N_dos)
+
+    return projected
 
 
