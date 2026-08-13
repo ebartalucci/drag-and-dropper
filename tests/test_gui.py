@@ -544,6 +544,56 @@ def test_up_to_four_panels_share_the_window(window):
     assert not panels.panels[3].isVisibleTo(panels)
 
 
+def test_the_panels_of_the_grid_can_be_resized(window):
+    """Every panel sits on a splitter, so the bar between two can be dragged."""
+    from PyQt5.QtWidgets import QSplitter
+
+    panels = analysis(window)
+    panels.set_count(4)
+
+    on_the_grid = [
+        panels.rows[index // 2].indexOf(panel)
+        for index, panel in enumerate(panels.panels)
+    ]
+    assert all(where >= 0 for where in on_the_grid), "a panel is not on a row"
+    assert isinstance(panels.grid, QSplitter)
+    assert all(row.count() == 2 for row in panels.rows)
+
+    # a third panel has the second row to itself; a second row of nothing is
+    # not there to be dragged at all
+    panels.set_count(3)
+    assert [row.count() for row in panels.rows] == [2, 1]
+    panels.set_count(2)
+    assert not panels.rows[1].isVisibleTo(panels)
+
+
+def test_the_whole_plot_fits_the_panel_whatever_its_size(window):
+    """
+    A plotter laying itself out once leaves the labels to fall off the edge.
+
+    `tight_layout` inside a plotter fits the figure as it stands and hands it
+    back with no layout engine; the panel asks for one again, which is what
+    lays the figure out again every time the panel is resized.
+    """
+    from matplotlib.layout_engine import LayoutEngine, PlaceHolderLayoutEngine
+
+    load_run(window, "cp2k")
+    panel = panel_of(window, "Thermodynamic quantities")
+    panel.run()
+
+    engine = panel.figure.get_layout_engine()
+    assert isinstance(engine, LayoutEngine)
+    assert not isinstance(engine, PlaceHolderLayoutEngine), "laid out once only"
+
+    # what it is laid out into follows the panel, not the size it was drawn at
+    panel.figure.set_size_inches(3, 2)
+    panel.canvas.draw()
+    narrow = panel.figure.axes[0].get_position().x0
+    panel.figure.set_size_inches(9, 6)
+    panel.canvas.draw()
+    assert panel.figure.axes[0].get_position().x0 < narrow
+
+
 def test_a_panel_taken_off_the_grid_and_put_back_is_the_same_panel(window):
     load_run(window, "cp2k")
     panels = analysis(window)

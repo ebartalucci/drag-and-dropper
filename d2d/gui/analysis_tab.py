@@ -13,6 +13,10 @@ once and hidden rather than destroyed, so a panel taken off the grid and put
 back is the one that was there, plot and all - except when the last one is
 taken off: an empty grid is asked for to be left with nothing, so every panel
 lets go of what it was holding then.
+
+The grid is splitters rather than a table: two panels side by side share the
+width evenly to begin with, and the bar between them is there to be dragged
+when one plot wants more room than the other.
 """
 from __future__ import annotations
 
@@ -37,7 +41,6 @@ from PyQt5.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFileSystemModel,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -561,6 +564,10 @@ class SourceRow(QWidget):
             # not grow to fit the longest of them, or four panels do not fit
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
             combo.setMinimumContentsLength(10)
+            # ten characters is what it asks for, not what it must have: an
+            # analysis working on three runs would otherwise make its panel so
+            # wide that the bar between two panels has nowhere to be dragged
+            combo.setMinimumWidth(60)
             if len(analysis.structures) > 1:
                 label = slot_name(slot)
                 optional = label in analysis.optional
@@ -657,6 +664,7 @@ class AnalysisPanel(QGroupBox):
         # the point of saying nothing
         self.kind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
         self.kind.setMinimumContentsLength(16)
+        self.kind.setMinimumWidth(90)
         for analysis in ANALYSES:
             self.kind.addItem(analysis.label, analysis.key)
         self.kind.currentIndexChanged.connect(self._on_kind_changed)
@@ -679,7 +687,8 @@ class AnalysisPanel(QGroupBox):
                 held[analysis.key] = widget
                 stack.addWidget(widget)
 
-        self.figure = Figure(figsize=(5, 3.5), tight_layout=True)
+        self.figure = Figure(figsize=(5, 3.5))
+        self._fit_plot()
         self.canvas = FigureCanvas(self.figure)
         self.canvas.setMinimumHeight(120)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -861,6 +870,23 @@ class AnalysisPanel(QGroupBox):
 
     # --------------------------------------------------------------- doing
 
+    def _fit_plot(self) -> None:
+        """
+        Have the whole plot fit the panel, whatever size the panel is.
+
+        A figure lays itself out at every drawing only while it holds a layout
+        engine, and a plotter that calls `tight_layout` itself hands the
+        figure back without one: what it drew fits the panel as it was then,
+        and the axis labels fall off the edge as soon as the panel is resized.
+        So the engine is asked for again once the drawing is done - and asked
+        for on a figure nothing has drawn on yet, for the plotters that never
+        lay themselves out at all.
+        """
+        try:
+            self.figure.set_layout_engine("tight")
+        except AttributeError:              # matplotlib < 3.6
+            self.figure.set_tight_layout(True)
+
     def run(self) -> None:
         """Do the analysis on what is on screen, and show what came of it."""
         analysis = self.analysis
@@ -892,6 +918,7 @@ class AnalysisPanel(QGroupBox):
         if self.outcome.html is not None:
             shown_here = self.page.show_html(self.outcome.html)
         else:
+            self._fit_plot()
             self.canvas.draw_idle()
 
         self.summary.setPlainText(self.outcome.summary)
@@ -913,6 +940,7 @@ class AnalysisPanel(QGroupBox):
     def clear(self) -> None:
         """Let go of everything the last run left here."""
         self.figure.clear()
+        self._fit_plot()
         self.canvas.draw_idle()
         self.page.clear()
         self.summary.clear()
@@ -1073,12 +1101,21 @@ class AnalysisTab(QWidget):
         bar.addWidget(self.status)
         bar.addStretch(1)
 
-        self.grid = QGridLayout()
+        # the grid: a row of panels above a row of panels, every bar between
+        # them there to be dragged. A panel is never dragged away to nothing -
+        # taking one off the grid is what the button above is for
+        self.rows = [QSplitter(Qt.Horizontal) for _ in range(2)]
+        self.grid = QSplitter(Qt.Vertical)
+        for row in self.rows:
+            row.setChildrenCollapsible(False)
+            self.grid.addWidget(row)
+        self.grid.setChildrenCollapsible(False)
+
         right = QWidget()
         column = QVBoxLayout(right)
         column.setContentsMargins(0, 0, 0, 0)
         column.addLayout(bar)
-        column.addLayout(self.grid, 1)
+        column.addWidget(self.grid, 1)
 
         self.projects = ProjectPanel(session)
 
@@ -1112,17 +1149,18 @@ class AnalysisTab(QWidget):
 
         Panels are taken out of the grid, never deleted: a panel put back is
         the one that was there, plot and all - unless the grid was emptied
-        altogether, which `set_count` takes as asking for a clean slate.
+        altogether, which `set_count` takes as asking for a clean slate. Two
+        panels of a row, and the two rows, start out with the same share of
+        the room; whoever wants it otherwise drags the bar between them.
         """
-        while self.grid.count():
-            self.grid.takeAt(0)
+        for widget in self.panels + [self.empty]:
+            widget.setParent(None)
 
         if self.count == 0:
-            self.grid.addWidget(self.empty, 0, 0)
+            self.rows[0].addWidget(self.empty)
         for index in range(self.count):
-            row, column = divmod(index, 2)
-            span = 2 if (self.count == 1 or (self.count == 3 and index == 2)) else 1
-            self.grid.addWidget(self.panels[index], row, column, 1, span)
+            # a third panel goes on a row of its own and has it whole
+            self.rows[index // 2].addWidget(self.panels[index])
 
         self.empty.setVisible(self.count == 0)
         for index, panel in enumerate(self.panels):
@@ -1131,6 +1169,20 @@ class AnalysisTab(QWidget):
             # fold away; the button on each panel brings them back
             panel.fold.setChecked(self.count <= 2)
 
+        self.rows[1].setVisible(self.count > 2)
+        for splitter in (*self.rows, self.grid):
+            self._share(splitter)
+
         self.add.setEnabled(self.count < MAX_PANELS)
         self.remove.setEnabled(self.count > 0)
         self.status.setText(f"{self.count} of {MAX_PANELS} panels")
+
+    @staticmethod
+    def _share(splitter: QSplitter) -> None:
+        """Give everything on a splitter the same share of it to start from."""
+        parts = splitter.count()
+        if not parts:
+            return
+        whole = (splitter.width() if splitter.orientation() == Qt.Horizontal
+                 else splitter.height())
+        splitter.setSizes([max(whole // parts, 1)] * parts)
