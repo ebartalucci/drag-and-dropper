@@ -1226,6 +1226,7 @@ class InputsTab(QWidget):
         self._editing = None
         self.made.clear()
         self.write.setEnabled(False)
+        self._drop_clashing_extras()
         self._refresh_files()
 
         if self.deck is None:
@@ -1449,6 +1450,41 @@ class InputsTab(QWidget):
             + (f", and the {len(brought)} file(s) it includes" if brought
                else ""))
         self._refresh_files()
+
+    def _drop_clashing_extras(self) -> None:
+        """
+        Take back the added files the open deck now has a file of its own for.
+
+        `add_file` refuses a name the deck already holds, but the deck can
+        arrive after the file does: a file added with nothing open, another
+        deck opened over this one, or a variable changed so that the deck
+        includes a different piece. The run folder would then be written with
+        somebody else's copy of an include on top of the deck's own - the same
+        file name, a different file, and nothing said about it.
+
+        Taken off rather than kept and skipped, so that what the list says the
+        run folder will hold is what it will hold.
+        """
+        if self.deck is None:
+            return
+        taken = set(self.deck.files)
+        clashing = [path for path in self.extras if path.name in taken]
+        if not clashing:
+            return
+
+        self.extras = [path for path in self.extras if path not in clashing]
+        self._refresh_files()
+        names = ", ".join(path.name for path in clashing)
+        self.session.message.emit(f"{names} taken off: the {self.code.called} "
+                                  f"holds a file of that name")
+        QMessageBox.warning(
+            self, "Add",
+            f"{names}\n\nThe open {self.code.called} holds a file of that "
+            f"name, and a run folder holds one file of each name - the copy "
+            f"added here would be written over the {self.code.called}'s own. "
+            f"It has been taken back off; add it again under another name if "
+            f"it is the one the runs should have."
+        )
 
     def drop_file(self) -> None:
         """Take back a file that was added, or the launcher."""
@@ -2271,7 +2307,7 @@ class InputsTab(QWidget):
         try:
             for run in self.runs:
                 written.extend(run.write(folder))
-        except OSError as exc:
+        except (OSError, InputError) as exc:
             QMessageBox.warning(self, "Write runs", str(exc))
             return
 

@@ -156,11 +156,38 @@ class Run:
 
         A name with '/' in it is a folder per thing varied - '01.temperature300
         /02.cutoff600' - and the folders are made on the way down.
+
+        An attachment named after a file the deck writes is refused before
+        anything is written. The attachments go in last, so such a file would
+        otherwise land on top of the deck's own include - somebody else's copy
+        of it, in a folder that looks right and runs something else.
         """
         folder = Path(folder).expanduser() / self.name
+        clashing = self.clashes(filename)
+        if clashing:
+            raise InputError(
+                f"{', '.join(clashing)}: attached under the name of a file the "
+                f"deck writes itself, and would be written over it. A run "
+                f"folder holds one file of each name: rename it, or take it off."
+            )
         written = self.deck.write(folder / (filename or self.deck.main))
         written += [attachment.write(folder) for attachment in self.attachments]
         return written
+
+    def clashes(self, filename: str | None = None) -> list[str]:
+        """
+        The attached names the deck itself writes - none, nearly always.
+
+        Asked before writing rather than after: see `write`. An include reached
+        for by an absolute path or out of the folder is not one of them,
+        because `Input.write` leaves that where it is.
+        """
+        writes = {filename or self.deck.main}
+        writes |= {name for name in self.deck.files
+                   if name != self.deck.main
+                   and not Path(name).is_absolute()
+                   and ".." not in Path(name).parts}
+        return sorted({a.name for a in self.attachments} & writes)
 
     def attach(self, attachment: Attachment) -> None:
         """Add a file to the folder, replacing one of the same name."""

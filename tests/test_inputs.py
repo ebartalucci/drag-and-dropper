@@ -381,6 +381,29 @@ def test_a_deck_that_includes_its_motion_includes_the_new_one_instead(
     assert "motion-geoopt.inc" in (folder / "deck.inp").read_text()
 
 
+def test_a_file_attached_over_one_the_deck_writes_is_refused(including,
+                                                             tmp_path):
+    """
+    Attachments go in last, so one named after an include would land on it.
+
+    Somebody else's copy of 'motion-md.inc' in a folder whose deck writes its
+    own is a folder that looks right and runs something else, so the clash is
+    said before anything is written rather than found out afterwards.
+    """
+    deck = cp2k.Input.read(including)
+    run, = derive.same(deck)
+    run.attach(derive.Attachment(name="motion-md.inc",
+                                 text="&MOTION\n&END MOTION\n"))
+
+    assert run.clashes() == ["motion-md.inc"]
+
+    with pytest.raises(cp2k.InputError, match="motion-md.inc"):
+        run.write(tmp_path / "out")
+
+    # refused before the deck was written, not half way through it
+    assert not (tmp_path / "out").exists()
+
+
 def test_the_motion_can_come_out_of_a_deck_that_already_does_it(deck, tmp_path):
     """Any deck is a source: what is wanted is the &MOTION it already has."""
     other = tmp_path / "good-geoopt.inp"

@@ -1677,6 +1677,42 @@ def test_a_file_of_the_deck_cannot_be_written_over_by_one_added(
     assert said and panel.extras == []
 
 
+def test_a_file_added_before_a_deck_that_holds_its_name_is_taken_back_off(
+        window, tmp_path, monkeypatch):
+    """
+    The deck can arrive after the file does, and the clash is the same one.
+
+    Left in, the copy added here would be written on top of the deck's own
+    include - the same name, a different file - and the run folder would look
+    right while running something else.
+    """
+    from d2d.gui import inputs_tab as module
+
+    said = []
+    monkeypatch.setattr(module.QMessageBox, "warning",
+                        lambda _self, _title, message, *a: said.append(message))
+
+    clashing = tmp_path / "subsys.inc"
+    clashing.write_text("&SUBSYS\n  # somebody else's\n&END SUBSYS\n")
+
+    panel = inputs(window)
+    panel.add_file(clashing)          # nothing open yet, so nothing to clash with
+    assert panel.extras == [clashing]
+
+    panel.load(DATA / "cp2k" / "energy.inp")
+
+    assert said and "subsys.inc" in said[0]
+    assert panel.extras == []
+    assert not any(name.startswith("subsys.inc   (copied in)")
+                   for name in listed(panel.files))
+
+    panel.preview()
+    panel.runs[0].write(tmp_path / "next")
+
+    assert "somebody else's" not in (
+        tmp_path / "next" / "subsys.inc").read_text()
+
+
 def test_the_launcher_is_listed_with_the_rest_of_the_run_folder(window):
     panel = open_deck(window)
     panel.script.setText(str(DATA / "cp2k" / "energy.bash"))
