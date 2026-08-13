@@ -147,35 +147,88 @@ def read_pdos(pdos) -> DensityOfStates:
     Parse CP2K `.pdos` files into a DensityOfStates with per-source projections.
 
     `pdos` is one `.pdos` file, or a folder holding several (its `pdos/`
-    subfolder is used when the folder itself has none). Every file shares the
-    same KS eigenvalues; each contributes one projection source keyed by its
-    header - an element ('H', 'Pb'), a single atom ('H1') or a fragment
-    ('list1') - with its orbital columns kept. Per-atom files are dropped when
-    per-element files are present, so a total never double-counts.
+    subfolder is used when the folder itself has none). A run writes one file
+    per projection it was asked for, and all of them are read: each contributes
+    one source keyed by its header - an element ('H', 'Pb'), a single atom
+    ('H1') or a fragment ('list1') - with its orbital columns kept. Per-atom
+    files are dropped when per-element files are present, so a total never
+    double-counts, and so is every print but the last when a run printed its
+    PDOS at several steps.
+
+    A spin-polarised run writes an ALPHA and a BETA file per projection, whose
+    eigenvalues differ; the two go into the two spin channels of one source, on
+    a shared energy axis holding both sets (a channel simply weighs the other's
+    eigenvalues zero, which smears to exactly the same curve).
     """
     files = _pdos_files(pdos)
     if not files:
         raise ValueError(f"No .pdos files found at {pdos}.")
 
     parsed = [_parse_pdos_file(f) for f in files]
+    parsed = _latest_prints(parsed)
     labels = {p["label"] for p in parsed}
     has_element = any(_is_pure_element(lbl) for lbl in labels)
+    kept = [p for p in parsed if not (has_element and _is_per_atom(p["label"]))]
 
-    energies = parsed[0]["energies"]                  # eV, shared across files
-    fermi = parsed[0]["fermi"]
+    energies, blocks = _energy_axis(kept)
+    n_spin = max((p["spin"] for p in kept), default=0) + 1
+    fermi = kept[0]["fermi"]
+
     projected: dict = {}
-    for p in parsed:
-        label = p["label"]
-        if has_element and _is_per_atom(label):
-            continue                                  # redundant with element files
-        projected[label] = {
-            orb: vals[None, :] for orb, vals in p["orbitals"].items()
-        }
+    for p, (start, stop) in zip(kept, blocks):
+        source = projected.setdefault(p["label"], {})
+        for orb, vals in p["orbitals"].items():
+            weights = source.get(orb)
+            if weights is None:
+                weights = source[orb] = np.zeros((n_spin, energies.size))
+            weights[p["spin"], start:stop] += vals
 
     total = _total_of(projected)
     return DensityOfStates(
         energies=energies, total=total, projected=projected, fermi_energy=fermi,
     )
+
+
+def _latest_prints(parsed: list[dict]) -> list[dict]:
+    """
+    One file per projection and spin: the last step a run printed it at.
+
+    CP2K numbers its PDOS prints, so a geometry optimisation asked for one every
+    step leaves '...-k1-1.pdos', '...-k1-2.pdos' beside each other. They are the
+    same projection at different geometries, not two projections, and the one
+    that describes the run as it ended is the last.
+    """
+    latest: dict[tuple[str, int], dict] = {}
+    for p in parsed:
+        key = (p["label"], p["spin"])
+        if key not in latest or p["step"] >= latest[key]["step"]:
+            latest[key] = p
+    return list(latest.values())
+
+
+def _energy_axis(parsed: list[dict]) -> tuple[np.ndarray, list[tuple[int, int]]]:
+    """
+    The energy axis every source is laid out on, and each file's slice of it,
+    in the order the files came.
+
+    Files sharing eigenvalues - the usual case, every projection of one
+    spin-restricted run - share one block, so the axis is just those
+    eigenvalues. Files that do not (the two spin channels) get a block each.
+    """
+    axis: list[np.ndarray] = []
+    starts: dict[bytes, int] = {}
+    blocks: list[tuple[int, int]] = []
+    offset = 0
+    for p in parsed:
+        energies = p["energies"]
+        key = energies.tobytes()
+        if key not in starts:
+            starts[key] = offset
+            axis.append(energies)
+            offset += energies.size
+        start = starts[key]
+        blocks.append((start, start + energies.size))
+    return np.concatenate(axis) if axis else np.empty(0), blocks
 
 
 def _total_of(projected: dict) -> np.ndarray:
@@ -194,22 +247,45 @@ def _total_of(projected: dict) -> np.ndarray:
 
 
 def _parse_pdos_file(path: Path) -> dict:
-    """One `.pdos` file -> its source label, Fermi (eV) and per-orbital weights."""
-    lines = path.read_text().splitlines()
+    """
+    One `.pdos` file -> what it projects on and what it holds.
+
+    Keys: 'label' (the source), 'spin' (0, or 1 for a BETA file), 'step' (the
+    print it comes from), 'fermi' (eV), 'energies' (eV) and 'orbitals'
+    ({column: weights}). Columns of the same name are summed - a basis with
+    several shells of one angular momentum prints them under one heading, and
+    where it does not they still belong to the same orbital.
+    """
+    lines = [line for line in path.read_text().splitlines() if line.strip()]
     header, columns = lines[0], lines[1]
+    if not header.lstrip().startswith("#"):
+        raise ValueError(f"{path} does not start with a CP2K .pdos header.")
 
-    fermi_au = float(re.search(r"E\(Fermi\)\s*=\s*(-?\d+\.\d+)", header).group(1))
-    label = _label_from_header(header)
-    orbitals = columns.split()[5:]                    # after '# MO Eigenvalue [a.u.] Occupation'
+    fermi = re.search(r"E\(Fermi\)\s*=\s*(-?\d+\.?\d*)", header)
+    if fermi is None:
+        raise ValueError(f"{path} names no Fermi energy in its header.")
+    step = re.search(r"iteration step i\s*=\s*(\d+)", header)
+    names = columns.split()[5:]                       # after '# MO Eigenvalue [a.u.] Occupation'
 
-    data = np.array([row.split() for row in lines[2:] if row.strip()], dtype=float)
-    eig_au = data[:, 1]
-    energies = eig_au * HARTREE_TO_EV
-    weights = {orb: data[:, 3 + i] for i, orb in enumerate(orbitals)}
+    data = np.array([row.split() for row in lines[2:]
+                     if not row.lstrip().startswith("#")], dtype=float)
+    if data.shape[1] != 3 + len(names):
+        raise ValueError(
+            f"{path} heads {len(names)} orbital columns but its rows hold "
+            f"{max(data.shape[1] - 3, 0)}."
+        )
+
+    weights: dict[str, np.ndarray] = {}
+    for i, orb in enumerate(names):
+        column = data[:, 3 + i]
+        weights[orb] = weights[orb] + column if orb in weights else column
+
     return {
-        "label": label,
-        "fermi": fermi_au * HARTREE_TO_EV,
-        "energies": energies,
+        "label": _label_from_header(header),
+        "spin": _spin_of(path),
+        "step": int(step.group(1)) if step else 0,
+        "fermi": float(fermi.group(1)) * HARTREE_TO_EV,
+        "energies": data[:, 1] * HARTREE_TO_EV,
         "orbitals": weights,
     }
 
@@ -218,11 +294,19 @@ def _label_from_header(header: str) -> str:
     """The projection source a `.pdos` header names: 'H', 'H1', or 'list1'."""
     kind = re.search(r"for atomic kind (\S+)", header)
     if kind:
-        return kind.group(1)
+        return kind.group(1).rstrip(",")     # some versions punctuate the kind
     frag = re.search(r"for list (\d+)", header)
     if frag:
         return f"list{frag.group(1)}"
     return "unknown"
+
+
+def _spin_of(path: Path) -> int:
+    """
+    Which spin channel a file is: 0 for a restricted run or its ALPHA file, 1
+    for its BETA one. Only the file name says so; both headers read alike.
+    """
+    return 1 if re.search(r"(^|[-_])BETA[-_]", path.name, re.IGNORECASE) else 0
 
 
 def _pdos_files(pdos) -> list[Path]:
@@ -302,6 +386,8 @@ def electronic(bands=None, pdos=None, out=None, cell=None, *,
     spin_type = None
     if band_structure is not None and band_structure.eigenvalues.shape[0] == 2:
         spin_type = SpinType.SPINPOLARIZED
+    elif density is not None and density.n_spin == 2:
+        spin_type = SpinType.SPINPOLARIZED    # ALPHA and BETA .pdos files
 
     return ElectronicStructure(
         structure=None,                # geometry not read from these files

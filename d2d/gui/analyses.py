@@ -854,11 +854,13 @@ def _energy_window(lo_text: str, hi_text: str):
 
 class DosProcessing(Options):
     """
-    Whether to Gaussian-broaden the DOS, and by how much.
+    Whether to Gaussian-broaden the DOS and by how much, and whether any of its
+    curves is moved in energy.
 
-    The one step that turns a code's discrete eigenvalues (e.g. CP2K .pdos) into
-    a curve; the same tick works for every code's DOS, so it lives on the top
-    (processing) row rather than in any one parser.
+    The broadening is the one step that turns a code's discrete eigenvalues
+    (e.g. CP2K .pdos) into a curve; the same tick works for every code's DOS, so
+    it lives on the top (processing) row rather than in any one parser. A shift
+    is on this row for the same reason: it changes the numbers, not the drawing.
     """
 
     def __init__(self, parent=None):
@@ -874,23 +876,82 @@ class DosProcessing(Options):
         self.width.setMaximumWidth(56)
         self.width.setToolTip("Gaussian width in eV")
 
+        # typed rather than picked: a shift is one number per band edge per
+        # curve, and how many curves there are is up to the run
+        self.shifts = QLineEdit()
+        self.shifts.setPlaceholderText("(nothing shifted)")
+        self.shifts.setToolTip(SHIFT_HELP)
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.smear)
         layout.addWidget(QLabel("width"))
         layout.addWidget(self.width)
-        layout.addStretch(1)
+        layout.addWidget(QLabel("shift"))
+        layout.addWidget(self.shifts, 1)
+
+    def refresh(self, dataset) -> None:
+        """Say, in the tooltip, what this run's curves are actually called."""
+        data = getattr(dataset, "data", None)
+        dos = getattr(data, "dos", data)          # an ElectronicStructure, or a DOS
+        named = ", ".join(getattr(dos, "projected", None) or {})
+        self.shifts.setToolTip(
+            SHIFT_HELP + (f"\n\nthis run projects on: {named}" if named else "")
+        )
 
     def values(self) -> dict:
         try:
             width = float(self.width.text())
         except ValueError:
             raise ValueError("the smearing width is a number in eV, e.g. 0.1") from None
-        return {"smear": self.smear.isChecked(), "smear_width": width}
+        return {"smear": self.smear.isChecked(), "smear_width": width,
+                "shifts": _shifts(self.shifts.text())}
+
+
+SHIFT_HELP = (
+    "move a curve in energy, in eV: 'list2 -0.3 0.5' takes the occupied states "
+    "of list2 down by 0.3 and its empty ones up by 0.5, opening its gap where a "
+    "measurement says it is. One number moves the whole curve; several curves "
+    "are separated by a comma, as in 'list1 0.2, list2 -0.3 0.5'. A curve is "
+    "named as the legend names it, so which names work depends on what the plot "
+    "is drawn by"
+)
+
+
+def _shifts(text: str) -> dict:
+    """
+    The rigid shifts a line of text asks for: {curve: (valence, conduction)}.
+
+    'list1 0.2, list2 -0.3 0.5' - a name, then one shift for the whole curve or
+    two, its valence and its conduction one. Colons and equals signs are allowed
+    after the name, since both are natural to type.
+    """
+    shifts = {}
+    for entry in text.replace(";", ",").split(","):
+        fields = entry.replace(":", " ").replace("=", " ").split()
+        if not fields:
+            continue
+        label, numbers = fields[0], fields[1:]
+        if not 1 <= len(numbers) <= 2:
+            raise ValueError(
+                "a shift is a curve and one or two numbers in eV, as in "
+                f"'list2 -0.3 0.5'; {entry.strip()!r} is neither"
+            )
+        try:
+            values = [float(number) for number in numbers]
+        except ValueError:
+            raise ValueError(
+                f"the shift of {label!r} is a number in eV, not {' '.join(numbers)!r}"
+            ) from None
+        shifts[label] = tuple(values) if len(values) == 2 else values[0]
+    return shifts
 
 
 class DosPlotting(EnergyPlotting):
-    """The shared energy controls, plus which projection of the DOS to draw."""
+    """
+    The shared energy controls, plus which projection of the DOS to draw and
+    what its curves are called.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -899,11 +960,47 @@ class DosPlotting(EnergyPlotting):
         self.projection.setToolTip(
             "break the DOS into per-element, per-orbital or per-fragment curves"
         )
+        self.names = QLineEdit()
+        self.names.setPlaceholderText("(as the run names them)")
+        self.names.setToolTip(NAME_HELP)
+
         self.layout().addWidget(QLabel("by"))
         self.layout().addWidget(self.projection)
+        self.layout().addWidget(QLabel("call"))
+        self.layout().addWidget(self.names, 1)
 
     def values(self) -> dict:
-        return {**super().values(), "projection": self.projection.currentText()}
+        return {**super().values(), "projection": self.projection.currentText(),
+                "names": _names(self.names.text())}
+
+
+NAME_HELP = (
+    "what to call a curve in the legend: 'list1 perovskite, list2 ligand'. A "
+    "CP2K 'list N' is a group of atoms the input file numbered, and only the "
+    "person who wrote it knows which group it is. A renamed curve can be "
+    "shifted under either name"
+)
+
+
+def _names(text: str) -> dict:
+    """
+    The legend names a line of text asks for: {curve: name}.
+
+    'list1 perovskite, list2 the ligand layer' - the curve as the run names it,
+    then what to call it, which may be several words.
+    """
+    names = {}
+    for entry in text.replace(";", ",").split(","):
+        fields = entry.replace(":", " ").replace("=", " ").split(maxsplit=1)
+        if not fields:
+            continue
+        if len(fields) == 1:
+            raise ValueError(
+                "a name is a curve and what to call it, as in 'list1 "
+                f"perovskite'; {entry.strip()!r} names no curve to rename"
+            )
+        names[fields[0]] = fields[1].strip()
+    return names
 
 
 def draw_bands(figure, runs, values) -> Outcome:
@@ -927,6 +1024,8 @@ def draw_dos(figure, runs, values) -> Outcome:
         projection=values["projection"],
         smear=values["smear"],
         smear_width=values["smear_width"],
+        shifts=values["shifts"],
+        names=values["names"],
     )
     return Outcome()
 
