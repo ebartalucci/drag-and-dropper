@@ -3,6 +3,7 @@ from __future__ import annotations
 from d2d.core.electronic import Structure, ElectronicStructure, SpinType, BandStructure, DensityOfStates
 import xml.etree.ElementTree as ET
 from pathlib import Path
+import re
 import numpy as np
 
 # What a VASP run's files are usually called, per core data structure it fills.
@@ -91,6 +92,18 @@ def read_bands(path: str | Path) -> ElectronicStructure:
         fermi_level=efermi,
     )
 
+    # spin projections (Sx,Sy,Sz per k, band) live in a sibling PROCAR, not in
+    # vasprun.xml - attach them when a matching noncollinear PROCAR is there.
+    # Optional: a missing or unreadable PROCAR must never break band reading.
+    try:
+        spin = read_procar(path.parent)
+        if (spin is not None
+                and spin.shape[0] == eigenvalues.shape[1]
+                and spin.shape[1] == eigenvalues.shape[2]):
+            bs.spin_projections = spin
+    except Exception:
+        pass
+
     mask = bs.build_kpath(recip_lattice)
     tick_positions, tick_labels = bs.build_label_positions(bs.k_labels, mask, bs.k_distances)
 
@@ -103,6 +116,60 @@ def read_bands(path: str | Path) -> ElectronicStructure:
         converged=_parse_converged(root),
         metadata={"source": str(path), "code": "VASP"},
     )
+
+
+def read_procar(path: str | Path):
+    """
+    Read per-state spin projections from a VASP noncollinear (LSORBIT) PROCAR.
+
+    A noncollinear PROCAR writes, for every k-point and band, four ion/orbital
+    projection blocks: the charge, then the Sx, Sy and Sz magnetization. Each
+    block ends with a "tot" line whose last column is that quantity summed over
+    ions and orbitals - exactly the expectation value a spin texture needs.
+
+    Returns
+    -------
+    (Nk, Nband, 3) array of <Sx>,<Sy>,<Sz> per k-point and band, or None if the
+    file is missing, collinear (a charge block only, no spin), or unparsable.
+    The k-point order matches vasprun.xml's, so it aligns with eigenvalues.
+    """
+    path = Path(path)
+    if path.is_dir():
+        path = path / "PROCAR"
+    if not path.exists():
+        return None
+
+    text = path.read_text(errors="ignore")
+    header = re.search(
+        r"of k-points:\s*(\d+)\s+#\s*of bands:\s*(\d+)\s+#\s*of ions:\s*(\d+)", text)
+    if header is None:
+        return None
+    nk, nb, _ni = (int(x) for x in header.groups())
+
+    spins = np.zeros((nk, nb, 3), dtype=float)
+    ki, bi, tot_seen, found = -1, -1, 0, False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("k-point"):
+            m = re.match(r"k-point\s*(\d+)", s)
+            ki = int(m.group(1)) - 1 if m else ki + 1
+            bi = -1
+        elif s.startswith("band"):
+            m = re.match(r"band\s*(\d+)", s)
+            bi = int(m.group(1)) - 1 if m else bi + 1
+            tot_seen = 0
+        elif s.startswith("tot") and 0 <= ki < nk and 0 <= bi < nb:
+            try:
+                last = float(s.split()[-1])
+            except (ValueError, IndexError):
+                continue
+            tot_seen += 1
+            # tot lines in order: 1 = charge, 2 = Sx, 3 = Sy, 4 = Sz
+            if 2 <= tot_seen <= 4:
+                spins[ki, bi, tot_seen - 2] = last
+                found = True
+
+    return spins if found else None
 
 
 def read_dos(path: str | Path) -> ElectronicStructure:

@@ -635,6 +635,10 @@ class AnalysisPanel(QGroupBox):
                 widget = (which or NoOptions)()
                 held[analysis.key] = widget
                 stack.addWidget(widget)
+                # a control that redraws live (the spin-texture energy slider)
+                # re-runs the analysis without waiting for the Run button
+                if hasattr(widget, "changed"):
+                    widget.changed.connect(self._live_rerun)
 
         self.figure = Figure(figsize=(5, 3.5), tight_layout=True)
         self.canvas = FigureCanvas(self.figure)
@@ -642,6 +646,12 @@ class AnalysisPanel(QGroupBox):
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.toolbar = NavigationToolbar(self.canvas, self)
         self.toolbar.setIconSize(QSize(18, 18))
+
+        # click-to-select for the Rashba analysis: left-click a band to set the
+        # split pair, right-click near a high-symmetry vertical to fit around it.
+        # Inert for every other analysis (their bands carry no picker).
+        self.canvas.mpl_connect("pick_event", self._on_pick)
+        self.canvas.mpl_connect("button_press_event", self._on_canvas_click)
 
         # the two things an analysis can be drawn on; the analysis picks one
         self.page = web.PageView(f"analysis{index + 1}")
@@ -815,6 +825,57 @@ class AnalysisPanel(QGroupBox):
             action.setVisible(False)
 
         self.refresh_sources()
+
+    # ------------------------------------------------- rashba click-to-select
+
+    def _rashba_processing(self):
+        """The Rashba controls when that analysis is current, else None."""
+        if self.analysis.key != "rashba":
+            return None
+        widget = self.processing.currentWidget()
+        return widget if hasattr(widget, "set_band") else None
+
+    def _on_pick(self, event) -> None:
+        """Left-click on a band -> set it (and the next up) as the split pair."""
+        proc = self._rashba_processing()
+        if proc is None:
+            return
+        mouse = getattr(event, "mouseevent", None)
+        if mouse is not None and mouse.button != 1:
+            return
+        band = getattr(event.artist, "d2d_band", None)
+        if band is None:
+            return
+        proc.set_band(int(band))
+        self.session.message.emit(
+            f"Rashba: bands {proc.lower.value()}–{proc.upper.value()} "
+            "(right-click a high-symmetry point, then Run)"
+        )
+
+    def _on_canvas_click(self, event) -> None:
+        """Right-click near a high-symmetry vertical -> fit around that point."""
+        proc = self._rashba_processing()
+        if proc is None or event.inaxes is None or event.xdata is None:
+            return
+        if event.button != 3:              # left-click is for picking a band
+            return
+        ticks = event.inaxes.get_xticks()
+        if len(ticks) == 0:
+            return
+        import numpy as np
+        j = int(np.argmin(np.abs(np.asarray(ticks) - event.xdata)))
+        proc.set_hs_position(float(ticks[j]))
+        self.session.message.emit(
+            f"Rashba: point {proc.hs.currentText()} (left-click a band, then Run)"
+        )
+
+    def _live_rerun(self) -> None:
+        """A live control (e.g. the spin-texture energy slider) moved: redraw."""
+        if not hasattr(self.processing.currentWidget(), "changed"):
+            return
+        if not self.figure.get_axes():
+            return          # nothing drawn yet; the first Run draws it, then live
+        self.run()
 
     # --------------------------------------------------------------- doing
 
