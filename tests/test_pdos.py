@@ -167,6 +167,14 @@ def curves_of(figure):
             if not line.get_label().startswith("_")}
 
 
+def curve(figure, name):
+    """One curve by name, however the legend went on to annotate it."""
+    curves = curves_of(figure)
+    found = [line for label, line in curves.items() if label.split(" (")[0] == name]
+    assert found, f"no curve called {name!r}, only {list(curves)}"
+    return found[0]
+
+
 @pytest.mark.parametrize("projection, expected", [
     ("element", ["H", "Pb"]),
     ("orbital", ["s", "p", "d"]),
@@ -214,23 +222,23 @@ def test_a_shift_moves_the_valence_and_the_conduction_states(run):
     moved = build_dos_figure(dos, projection="fragment", elim=None,
                              shifts={"list1": (-0.4, 0.8)})
 
-    was = curves_of(plain)["list1"].get_xdata()
-    now = curves_of(moved)["list1"].get_xdata()
+    was = curve(plain, "list1").get_xdata()
+    now = curve(moved, "list1").get_xdata()
     assert now[was <= 0] == pytest.approx(was[was <= 0] - 0.4)
     assert now[was > 0] == pytest.approx(was[was > 0] + 0.8)
     # the other curve stays where the run put it
-    assert (curves_of(moved)["list2"].get_xdata()
-            == pytest.approx(curves_of(plain)["list2"].get_xdata()))
+    assert (curve(moved, "list2").get_xdata()
+            == pytest.approx(curve(plain, "list2").get_xdata()))
     matplotlib.pyplot.close("all")
 
 
 def test_one_number_moves_a_whole_curve(run):
     dos = read_pdos(run)
-    plain = curves_of(build_dos_figure(dos, projection="fragment", elim=None))
-    moved = curves_of(build_dos_figure(dos, projection="fragment", elim=None,
-                                       shifts={"list1": 0.5}))
-    assert (moved["list1"].get_xdata()
-            == pytest.approx(plain["list1"].get_xdata() + 0.5))
+    plain = build_dos_figure(dos, projection="fragment", elim=None)
+    moved = build_dos_figure(dos, projection="fragment", elim=None,
+                             shifts={"list1": 0.5})
+    assert (curve(moved, "list1").get_xdata()
+            == pytest.approx(curve(plain, "list1").get_xdata() + 0.5))
     matplotlib.pyplot.close("all")
 
 
