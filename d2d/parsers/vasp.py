@@ -5,10 +5,25 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
 
+from ..core.elements import guess_symbol, symbol
+from ..core.trajectory import Trajectory
+# The frame bookkeeping every structure format shares, kept in the one place
+# so that a VASP frame comes back the same shape as an xyz one (see the
+# conformance test in tests/test_structures.py).
+from .structures import _metadata, _wanted
+
 # What a VASP run's files are usually called, per core data structure it fills.
 # Everything an electronic-structure plot needs lives in the one vasprun.xml.
+#
+# The geometry files are named rather than suffixed, so the patterns are names.
+# Only XDATCAR is offered as a trajectory and only POSCAR/CONTCAR as a single
+# structure, because that is what each of them usually is; the readers
+# themselves take any of the three, so naming a file by hand still works - a
+# frame of an XDATCAR is a perfectly good structure.
 FILES = {
     "electronic": {"vasprun": "vasprun.xml"},
+    "structure": {"pos": ("CONTCAR*", "POSCAR*")},
+    "trajectory": {"pos": "XDATCAR*"},
 }
 
 
@@ -455,3 +470,411 @@ def _parse_dos_partial(dos_block, species: list[str]) -> dict:
     return projected
 
 
+
+
+# --- POSCAR, CONTCAR, XDATCAR ---------------------------------------------
+#
+# Where the atoms are, as VASP writes it. POSCAR is the geometry a run starts
+# from and CONTCAR the one it ended on - the same format, and which of the two
+# a file is is its name and not its contents - while XDATCAR holds the ionic
+# steps in between, which is what a geometry optimisation or an MD run looks
+# like frame by frame.
+#
+# Everything comes out in Angstrom, which is what a Structure holds, so there
+# is nothing to convert: the lattice is in Angstrom once the scaling factor on
+# line 2 has been applied, and the coordinates are either fractions of it or
+# Angstrom themselves.
+
+
+def read_poscar(path, start: int = 0, stop: int | None = None,
+                step: int = 1) -> Trajectory:
+    """
+    Parse a VASP 'POSCAR' or 'CONTCAR': one structure, as a Trajectory of one.
+
+    The file is a comment line, a scaling factor, the three lattice vectors,
+    the species and how many atoms there are of each, optionally the word
+    'Selective dynamics', then whether the coordinates are direct or
+    cartesian and one line per atom.
+
+    A VASP 5 file names its species on line 6. A VASP 4 one does not - the
+    names live in the POTCAR - and then `species` is left empty rather than
+    guessed at, unless the comment line happens to be exactly the species.
+
+    Parameters
+    ----------
+    path
+        Path to the POSCAR or CONTCAR.
+    start, stop, step
+        Taken for the same call signature as every other reader here. A file
+        holding one structure has only frame 0 to give.
+
+    Returns
+    -------
+    Trajectory, of the one frame.
+    """
+    path = Path(path)
+
+    with open(path) as handle:
+        header = _poscar_header(handle, path, file_type="poscar")
+
+        line = handle.readline()
+        if not line.strip():
+            raise ValueError(
+                f"{path}: the file ends before it says whether its "
+                f"coordinates are direct or cartesian"
+            )
+        # 'Selective dynamics' sits between the counts and that word, and says
+        # only that every coordinate carries three T/F flags after it
+        selective = line.strip()[:1] in ("S", "s")
+        if selective:
+            line = handle.readline()
+
+        wanted = (stop is None or stop > 0) and _wanted(0, start, step)
+        rows = _poscar_rows(handle, header["n_atoms"], path, 0, parse=wanted)
+
+    frames = []
+    if wanted:
+        frames.append(_poscar_frame(header, rows, line, path, 0,
+                                    selective=selective))
+    return Trajectory(frames, _metadata(path, "poscar", 1, len(frames)))
+
+
+def read_xdatcar(path, start: int = 0, stop: int | None = None,
+                 step: int = 1) -> Trajectory:
+    """
+    Parse a VASP 'XDATCAR': the ionic steps of a relaxation or an MD run.
+
+    The header is a POSCAR's, and every step after it is a line reading
+    'Direct configuration=  N' and then one line per atom. A run whose cell
+    moves (ISIF=3) writes the whole header again above every configuration
+    instead of once at the top; both are read, and the cell that comes back
+    with each frame is the one in force for it.
+
+    Parameters
+    ----------
+    path
+        Path to the XDATCAR.
+    start, stop, step
+        Frames to read, as a slice of the file: from `start`, up to but not
+        including `stop`, every `step`th one. A frame that is not wanted is
+        walked over rather than parsed, which is what makes a long relaxation
+        cheap to look at.
+
+    Returns
+    -------
+    Trajectory
+    """
+    path = Path(path)
+    frames, index = [], 0
+
+    with open(path) as handle:
+        header = _poscar_header(handle, path, file_type="xdatcar")
+
+        while True:
+            line = handle.readline()
+            if not line:
+                break
+            if not line.strip():
+                continue
+
+            if "configuration=" not in line.lower():
+                # a moving cell writes its whole header above every frame;
+                # this line is the comment at the top of one
+                header = _poscar_header(handle, path, first=line,
+                                        file_type="xdatcar")
+                continue
+
+            if stop is not None and index >= stop:
+                break
+
+            wanted = _wanted(index, start, step)
+            rows = _poscar_rows(handle, header["n_atoms"], path, index,
+                                parse=wanted)
+            if wanted:
+                frames.append(_poscar_frame(header, rows, line, path, index,
+                                            info=_xdatcar_info(line)))
+            index += 1
+
+    return Trajectory(frames, _metadata(path, "xdatcar", index, len(frames)))
+
+
+# What a VASP geometry file is called -> the reader that takes it. VASP names
+# its files rather than giving them an extension, so this goes by the name.
+READERS = {
+    "XDATCAR": read_xdatcar,
+    "CONTCAR": read_poscar,
+    "POSCAR": read_poscar,
+}
+
+
+def read_vasp(path, **options) -> Trajectory:
+    """
+    Parse whichever of VASP's geometry files this is, picked by its name.
+
+    The name is matched wherever it appears and whatever its case, so a
+    'CONTCAR', a 'CONTCAR.relax2' and a 'run1_XDATCAR' are all recognised.
+    Options are the reader's own (`start`, `stop`, `step`).
+    """
+    path = Path(path)
+    name = path.name.upper()
+
+    for known, reader in READERS.items():
+        if known in name:
+            return reader(path, **options)
+    raise LookupError(
+        f"{path.name} is not a VASP geometry file; there is a reader for "
+        f"{', '.join(READERS)}, matched by name as VASP writes them"
+    )
+
+
+def _poscar_header(handle, path: Path, first: str | None = None,
+                   file_type: str = "poscar") -> dict:
+    """
+    The seven lines above the coordinates, read into what a frame needs.
+
+    `first` is the comment line when it has already been read, which is how a
+    moving cell's repeated header is picked up mid-file. The line saying
+    'Direct' or 'Cartesian' is left for the caller: an XDATCAR carries the
+    frame number on it, and a POSCAR may have 'Selective dynamics' before it.
+    """
+    comment = handle.readline() if first is None else first
+    if not comment:
+        raise ValueError(f"{path}: this file is empty")
+
+    scale = _floats(handle.readline(), path, "the scaling factor on line 2")
+    if len(scale) not in (1, 3):
+        raise ValueError(
+            f"{path}: line 2 should be the scaling factor, one number or "
+            f"three, and holds {len(scale)}"
+        )
+
+    lattice = np.array([
+        _floats(handle.readline(), path, f"lattice vector {axis + 1}")[:3]
+        for axis in range(3)
+    ], dtype=float)
+    if lattice.shape != (3, 3):
+        raise ValueError(
+            f"{path}: lines 3 to 5 should be the three lattice vectors, "
+            f"three numbers each"
+        )
+
+    # VASP 5 names the species on line 6 and counts them on line 7; VASP 4
+    # writes the counts alone and leaves the names to the POTCAR
+    line = handle.readline()
+    names = None
+    if line.split() and not line.split()[0].lstrip("+-").isdigit():
+        names = line.split()
+        line = handle.readline()
+
+    try:
+        counts = [int(count) for count in line.split()]
+    except ValueError:
+        raise ValueError(
+            f"{path}: this is not a VASP geometry file. The line after the "
+            f"lattice should count the atoms of each species, and reads "
+            f"{line.strip()[:60]!r}"
+        ) from None
+    if not counts or any(count < 0 for count in counts):
+        raise ValueError(
+            f"{path}: the atom counts should be positive whole numbers, and "
+            f"read {line.strip()[:60]!r}"
+        )
+
+    species, labels = _poscar_species(names, counts, comment, path)
+    factors = _poscar_scale(scale, lattice, path)
+    return {
+        # one factor per lattice vector, so a row is scaled as a whole
+        "cell": lattice * factors.reshape(3, 1),
+        "scale": factors,
+        "species": species,
+        "labels": labels,
+        "n_atoms": sum(counts),
+        "comment": comment.strip(),
+        "file_type": file_type,
+    }
+
+
+def _poscar_scale(scale, lattice, path: Path) -> np.ndarray:
+    """
+    The scaling factor of line 2, as one factor per lattice vector.
+
+    One number scales the whole cell; three scale a lattice vector each; and a
+    single negative one is not a factor at all but the volume the cell is to
+    have, which is what it works out to.
+    """
+    scale = np.asarray(scale, dtype=float)
+    if scale.size == 3:
+        return scale
+
+    factor = float(scale.item())
+    if factor < 0:
+        volume = abs(float(np.linalg.det(lattice)))
+        if volume == 0.0:
+            raise ValueError(
+                f"{path}: line 2 asks for a cell of volume {abs(factor)}, "
+                f"and the lattice vectors on lines 3 to 5 are flat"
+            )
+        factor = (abs(factor) / volume) ** (1.0 / 3.0)
+    return np.full(3, factor)
+
+
+def _poscar_species(names, counts, comment: str, path: Path):
+    """
+    A chemical symbol and a raw name per atom, or (None, None) for neither.
+
+    A VASP 4 file names no species. Its comment line often does, and just as
+    often does not: 'Cubic BN' would be read as copper by anything willing to
+    guess. So the comment is taken only when every word of it is exactly an
+    element and there are as many words as there are species, and otherwise
+    the atoms come back unnamed - which a Structure allows, and which is
+    honest about the file not saying.
+    """
+    if names is None:
+        words = comment.split()
+        if len(words) == len(counts) and all(symbol(word) for word in words):
+            names = words
+        else:
+            return None, None
+
+    if len(names) != len(counts):
+        raise ValueError(
+            f"{path}: {len(names)} species are named ({', '.join(names)}) "
+            f"and {len(counts)} counted"
+        )
+
+    species, labels = [], []
+    for name, count in zip(names, counts):
+        # 'Li_sv' and 'Fe_pv' are a potential, not an element
+        species += [guess_symbol(name) or name] * count
+        labels += [name] * count
+    return species, labels
+
+
+def _poscar_rows(handle, n_atoms: int, path: Path, index: int,
+                 parse: bool = True) -> list[list[str]]:
+    """The atom lines of one frame, split into columns; walked over if unwanted."""
+    rows = []
+    for atom in range(n_atoms):
+        line = handle.readline()
+        if not line:
+            raise ValueError(
+                f"{path}: frame {index} should hold {n_atoms} atoms and the "
+                f"file ends after {atom}"
+            )
+        if parse:
+            rows.append(line.split())
+    return rows
+
+
+def _poscar_frame(header: dict, rows, mode: str, path: Path, index: int,
+                  selective: bool = False, info: dict | None = None) -> Structure:
+    """One frame, from its atom lines and the line saying how to read them."""
+    coordinates = np.empty((len(rows), 3), dtype=float)
+    for atom, row in enumerate(rows):
+        if len(row) < 3:
+            raise ValueError(
+                f"{path}: atom {atom + 1} of frame {index} should have three "
+                f"coordinates and reads {' '.join(row)[:60]!r}"
+            )
+        try:
+            coordinates[atom] = [float(value) for value in row[:3]]
+        except ValueError:
+            raise ValueError(
+                f"{path}: atom {atom + 1} of frame {index} has a coordinate "
+                f"that is not a number: {' '.join(row[:3])!r}"
+            ) from None
+
+    arrays = {}
+    if selective:
+        # the three T/F flags after each coordinate: which of them may move
+        arrays["selective_dynamics"] = np.array(
+            [[value.upper().startswith("T") for value in row[3:6]]
+             if len(row) >= 6 else [True, True, True] for row in rows],
+            dtype=bool,
+        )
+
+    fields = {
+        "species": header["species"],
+        "labels": header["labels"],
+        "cell": header["cell"],
+        "pbc": True,
+        "arrays": arrays,
+        "info": dict(info or {}),
+        "metadata": {"source": str(path), "file_type": header["file_type"],
+                     "frame": index},
+    }
+
+    # 'C', 'c', 'K' and 'k' all mean cartesian; anything else means direct
+    if mode.strip()[:1] in ("C", "c", "K", "k"):
+        return Structure(positions=coordinates * header["scale"], **fields)
+    return Structure.from_fractional(coordinates, **fields)
+
+
+def _xdatcar_info(line: str) -> dict:
+    """The frame number off a 'Direct configuration=  12' line."""
+    _, _, number = line.partition("=")
+    try:
+        return {"step": int(number.strip())}
+    except ValueError:
+        return {}
+
+
+def _floats(line: str, path: Path, what: str) -> list[float]:
+    """The numbers on one line, with an error naming what was expected."""
+    if not line:
+        raise ValueError(f"{path}: the file ends where {what} should be")
+    try:
+        return [float(value) for value in line.split()]
+    except ValueError:
+        raise ValueError(
+            f"{path}: this is not a VASP geometry file. Expected {what}, and "
+            f"the line reads {line.strip()[:60]!r}"
+        ) from None
+
+
+# --- core data structures -------------------------------------------------
+#
+# VASP writes Angstrom, which is what a Structure holds, so `convert_units`
+# has nothing to convert; it is taken for the one call signature every parser
+# has.
+
+
+def trajectory(
+    pos, *, convert_units: bool = True,
+    start: int = 0, stop: int | None = None, step: int = 1,
+) -> Trajectory:
+    """
+    Build a Trajectory out of a VASP run's geometry file.
+
+    Files
+    -----
+    pos
+        The 'XDATCAR' of a relaxation or an MD run, which is the one that
+        holds every ionic step. A 'POSCAR' or 'CONTCAR' is taken too and
+        gives the one frame it holds.
+
+    Options
+    -------
+    start, stop, step
+        Frames of the file to read, which is how a relaxation of thousands of
+        steps is looked at without reading them all.
+    """
+    run = read_vasp(pos, start=start, stop=stop, step=step)
+    run.metadata.update(code="VASP", pos=str(pos),
+                        units="canonical" if convert_units else "native")
+    return run
+
+
+def structure(pos, *, convert_units: bool = True, index: int = 0) -> Structure:
+    """
+    Build a Structure out of one frame of a VASP run, the first by default.
+
+    Files are those of `trajectory`: a 'CONTCAR' or 'POSCAR' is the usual one
+    here, and a frame of an 'XDATCAR' is as good a structure as either.
+    """
+    run = trajectory(pos, convert_units=convert_units,
+                     start=max(index, 0),
+                     stop=index + 1 if index >= 0 else None)
+    if not run.frames:
+        raise ValueError(f"{pos} holds no frame {index}")
+    return run[0 if index >= 0 else index]

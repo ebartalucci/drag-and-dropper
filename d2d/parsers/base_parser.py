@@ -70,6 +70,9 @@ PARSERS = {
     ("cp2k", "atomic_orbitals"): cp2k.atomic_orbitals,
     ("lammps", "trajectory"): lammps.trajectory,
     ("bader", "structure"): bader.structure,
+    # a POSCAR/CONTCAR, and the ionic steps of a relaxation in an XDATCAR
+    ("vasp", "structure"): vasp.structure,
+    ("vasp", "trajectory"): vasp.trajectory,
 
     # a run's band structure and/or density of states, per code
     ("vasp", "electronic"): vasp.electronic,

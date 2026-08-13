@@ -40,6 +40,8 @@ DCD_TOPOLOGY = DATA / "lammps" / "alpha_FAPbI3_6x6x6.pdb"
 PDB_NO_ELEMENTS = DATA / "lammps" / "random.pdb"
 ACF = DATA / "bader" / "ACF.dat"
 ACF_TOPOLOGY = DATA / "bader" / "DMPES.pdb"
+CONTCAR = DATA / "vasp" / "CONTCAR"
+XDATCAR = DATA / "vasp" / "XDATCAR"
 
 # One reference run per parser that builds a structure or a trajectory.
 RUNS = {
@@ -55,6 +57,10 @@ RUNS = {
     ("cp2k", "trajectory"): {"pos": XYZ, "cell": CELL},
     ("lammps", "trajectory"): {"dcd": DCD, "topology": DCD_TOPOLOGY},
     ("bader", "structure"): {"acf": ACF, "topology": ACF_TOPOLOGY},
+    # the awkward corners of these two are covered without reference data in
+    # test_vasp_geometry.py; this is the shape every parser has to come back in
+    ("vasp", "structure"): {"pos": CONTCAR},
+    ("vasp", "trajectory"): {"pos": XDATCAR},
 }
 
 
