@@ -254,6 +254,14 @@ class RemoteDialog(QDialog):
         self.remote_path = QLineEdit(remote.remote_path)
         self.remote_path.setPlaceholderText("co2rr/prod   (under the cluster's root)")
 
+        there = QPushButton("Browse…")
+        there.setToolTip("walk the cluster's folders instead of typing one")
+        there.clicked.connect(self._browse_there)
+
+        remote_row = QHBoxLayout()
+        remote_row.addWidget(self.remote_path, 1)
+        remote_row.addWidget(there)
+
         self.local_path = QLineEdit(remote.local_path)
         self.local_path.setPlaceholderText(
             "prod   (inside the project folder, or an absolute path)")
@@ -275,12 +283,10 @@ class RemoteDialog(QDialog):
         local_row.addWidget(browse)
 
         grid = QGridLayout()
-        for row, (label, widget) in enumerate([
-            ("cluster", self.cluster),
-            ("folder there", self.remote_path),
-        ]):
-            grid.addWidget(QLabel(label), row, 0)
-            grid.addWidget(widget, row, 1)
+        grid.addWidget(QLabel("cluster"), 0, 0)
+        grid.addWidget(self.cluster, 0, 1)
+        grid.addWidget(QLabel("folder there"), 1, 0)
+        grid.addLayout(remote_row, 1, 1)
         grid.addWidget(QLabel("folder here"), 2, 0)
         grid.addLayout(local_row, 2, 1)
         grid.addWidget(QLabel("skip"), 3, 0)
@@ -311,6 +317,23 @@ class RemoteDialog(QDialog):
         ))
         layout.addWidget(_line())
         layout.addLayout(buttons)
+
+    def _browse_there(self) -> None:
+        """Walk the cluster's folders rather than remembering one of them."""
+        cluster = self.projects.cluster(self.cluster.currentData())
+        if cluster is None:
+            QMessageBox.information(
+                self, "Browse",
+                "Choose the cluster first: the folders offered are its.")
+            return
+
+        # imported here rather than at the top: the browser is built out of
+        # the small parts of this module, so it cannot be imported into it
+        from .browse_dialog import choose_folder
+
+        chosen = choose_folder(cluster, self.remote_path.text().strip(), self)
+        if chosen is not None:
+            self.remote_path.setText(chosen)
 
     def _browse(self) -> None:
         start = str(self.project.path or "")

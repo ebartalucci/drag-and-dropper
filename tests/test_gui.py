@@ -2940,3 +2940,256 @@ def test_a_submit_command_added_is_offered_the_next_time(window, tmp_path):
     again = Projects(projects.registry)
 
     assert "submit-job" in [command.command for command in again.commands]
+
+
+# --- walking the cluster's folders ------------------------------------------
+
+# what a machine would answer, folder by folder: (the folders in it, the files)
+OUT_THERE = {
+    "/scratch": (["me"], []),
+    "/scratch/me": (["co2rr", ".trash"], []),
+    "/scratch/me/co2rr": (["prod", "nvt"], ["notes.txt"]),
+    "/scratch/me/co2rr/prod": ([], ["OUTCAR", "vasprun.xml"]),
+    "/scratch/me/co2rr/nvt": ([], []),
+    "/scratch/me/.trash": ([], []),
+}
+
+
+def settled(dialog):
+    """Let the browser finish reading whatever it has been asked to read."""
+    for _ in range(20):
+        if dialog.worker is not None:
+            dialog.worker.wait()
+        QApplication.instance().processEvents()
+        if dialog.worker is None and not dialog.queue:
+            break
+    return dialog
+
+
+def row(item, name):
+    """One row under another, by what it says."""
+    for index in range(item.childCount()):
+        if item.child(index).text(0) == name:
+            return item.child(index)
+    raise AssertionError(f"nothing called {name} under {item.text(0)}")
+
+
+def rows(item):
+    return [item.child(index).text(0) for index in range(item.childCount())]
+
+
+def browsing(window, monkeypatch, start=""):
+    """
+    The folder browser over a cluster that answers out of `OUT_THERE`.
+
+    ssh is replaced the way `test_sync` replaces it: what is worth testing
+    here is what the window does with an answer, and how few answers it asks
+    for. The folders are a copy, so a test may make one.
+    """
+    from d2d.gui import browse_dialog as module
+    from d2d.sync import Cluster, Listing, SyncError
+
+    out_there = {path: (list(folders), list(files))
+                 for path, (folders, files) in OUT_THERE.items()}
+    asked = []
+
+    def listing(cluster, path="", expand=False, timeout=0):
+        asked.append(path)
+        where = (path or "").rstrip("/") or "/"
+        if where not in out_there:
+            raise SyncError(f"there is no {where} on daint.")
+        folders, files = out_there[where]
+        return Listing(path=where, folders=sorted(folders, key=str.lower),
+                       files=sorted(files, key=str.lower))
+
+    monkeypatch.setattr(module.browse, "listing", listing)
+
+    dialog = module.BrowseDialog(
+        Cluster(name="Daint", host="daint", root="/scratch/me"), start)
+    dialog.asked = asked
+    dialog.out_there = out_there
+    return settled(dialog)
+
+
+def test_the_browser_opens_where_the_box_already_points(window, monkeypatch):
+    dialog = browsing(window, monkeypatch, start="co2rr")
+
+    root = dialog.tree.topLevelItem(0)
+    assert root.text(0) == "/scratch/me/co2rr"
+    assert rows(root) == ["nvt", "prod", "1 file(s)"]
+    assert dialog.asked == ["/scratch/me/co2rr"]
+
+
+def test_a_folder_is_read_when_it_is_opened_and_not_before(window, monkeypatch):
+    """A hundred thousand files under scratch cost one listing, not a walk."""
+    dialog = browsing(window, monkeypatch)
+
+    # the root as the cluster's own root and nothing under it yet
+    assert dialog.asked == ["/scratch/me/"]
+
+    co2rr = row(dialog.tree.topLevelItem(0), "co2rr")
+    co2rr.setExpanded(True)
+    settled(dialog)
+
+    assert dialog.asked == ["/scratch/me/", "/scratch/me/co2rr"]
+    assert rows(co2rr) == ["nvt", "prod", "1 file(s)"]
+
+    co2rr.setExpanded(False)
+    co2rr.setExpanded(True)
+    settled(dialog)
+
+    assert dialog.asked == ["/scratch/me/", "/scratch/me/co2rr"]   # not again
+
+
+def test_a_folder_walked_to_comes_back_as_it_would_be_typed(window, monkeypatch):
+    """Under the cluster's root, so a root corrected later corrects this too."""
+    dialog = browsing(window, monkeypatch)
+    co2rr = row(dialog.tree.topLevelItem(0), "co2rr")
+    co2rr.setExpanded(True)
+    settled(dialog)
+
+    dialog.tree.setCurrentItem(row(co2rr, "prod"))
+    dialog._choose()
+
+    assert dialog.chosen == "co2rr/prod"
+
+
+def test_a_folder_above_the_root_comes_back_whole(window, monkeypatch):
+    dialog = browsing(window, monkeypatch)
+
+    dialog._up()
+    settled(dialog)
+
+    root = dialog.tree.topLevelItem(0)
+    assert root.text(0) == "/scratch"
+    dialog.tree.setCurrentItem(row(root, "me"))
+    dialog._choose()
+    assert dialog.chosen == "/scratch/me"
+
+
+def test_only_a_folder_can_be_chosen(window, monkeypatch):
+    """What is in one is said as a count: none of it is a path to sync from."""
+    dialog = browsing(window, monkeypatch, start="co2rr")
+    root = dialog.tree.topLevelItem(0)
+
+    dialog.tree.setCurrentItem(row(root, "1 file(s)"))
+
+    assert not dialog.choose.isEnabled()
+    assert row(root, "1 file(s)").toolTip(0) == "notes.txt"
+
+
+def test_dotted_folders_are_out_of_the_way_until_they_are_asked_for(
+        window, monkeypatch):
+    dialog = browsing(window, monkeypatch)
+    root = dialog.tree.topLevelItem(0)
+
+    assert row(root, ".trash").isHidden()
+
+    dialog.hidden.setChecked(True)
+
+    assert not row(root, ".trash").isHidden()
+
+
+def test_a_folder_that_cannot_be_read_says_so_where_it_was_opened(
+        window, monkeypatch):
+    dialog = browsing(window, monkeypatch)
+    dialog.out_there["/scratch/me"][0].append("locked")
+    dialog._go("/scratch/me", expand=False, typed="")
+    settled(dialog)
+
+    locked = row(dialog.tree.topLevelItem(0), "locked")
+    locked.setExpanded(True)
+    settled(dialog)
+
+    assert "no /scratch/me/locked" in rows(locked)[0]
+    # and it is read again the next time it is opened
+    dialog.out_there["/scratch/me/locked"] = ([], [])
+    locked.setExpanded(False)
+    locked.setExpanded(True)
+    settled(dialog)
+    assert rows(locked) == ["empty"]
+
+
+def test_a_folder_that_is_not_there_yet_can_be_made_from_in_here(
+        window, monkeypatch):
+    """Where runs go is as often as not a folder nobody has made yet."""
+    from d2d.gui import browse_dialog as module
+
+    dialog = browsing(window, monkeypatch, start="co2rr")
+    made = []
+
+    def make(cluster, path, name, timeout=30.0):
+        made.append((path, name))
+        where = f"{path}/{name}"
+        dialog.out_there[path][0].append(name)
+        dialog.out_there[where] = ([], [])
+        return where
+
+    monkeypatch.setattr(module.browse, "make", make)
+    monkeypatch.setattr(module.QInputDialog, "getText",
+                        lambda *a, **k: ("2026", True))
+
+    dialog._new()
+    settled(dialog)
+
+    assert made == [("/scratch/me/co2rr", "2026")]
+    root = dialog.tree.topLevelItem(0)
+    assert "2026" in rows(root)
+    # and it is the one selected, so 'Choose' is the next press
+    dialog._choose()
+    assert dialog.chosen == "co2rr/2026"
+
+
+def test_a_send_takes_the_folder_that_was_browsed_to(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import send_dialog as module
+
+    dialog = sending(window, tmp_path, monkeypatch)
+    started = []
+
+    def choose_folder(cluster, start="", parent=None):
+        started.append((cluster.host, start))
+        return "co2rr/2026"
+
+    monkeypatch.setattr(module, "choose_folder", choose_folder)
+    dialog._browse_there()
+
+    # it opens where the box already points, and answers into it
+    assert started == [("daint", "co2rr/new")]
+    assert dialog.remote_path.text() == "co2rr/2026"
+
+
+def test_a_sync_folder_takes_the_folder_that_was_browsed_to(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import browse_dialog as module
+    from d2d.gui.sync_dialog import RemoteDialog
+    from d2d.sync import Remote
+
+    projects = window.session.projects
+    projects.add_cluster("Daint", "daint")
+    project = projects.add("co2rr", tmp_path)
+    dialog = RemoteDialog(projects, project,
+                          Remote(cluster=projects.clusters[0].id))
+
+    monkeypatch.setattr(module, "choose_folder",
+                        lambda cluster, start="", parent=None: "co2rr/prod")
+    dialog._browse_there()
+
+    assert dialog.remote_path.text() == "co2rr/prod"
+
+
+def test_enter_in_the_address_goes_there_rather_than_closing_the_window(
+        window, monkeypatch):
+    """The one key that would otherwise hand back whatever was selected."""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+
+    dialog = browsing(window, monkeypatch, start="co2rr")
+    dialog.where.setText("/scratch/me/co2rr/prod")
+
+    QTest.keyClick(dialog.where, Qt.Key_Return)
+    settled(dialog)
+
+    assert dialog.chosen is None
+    assert not dialog.isHidden() or dialog.result() == 0
+    assert dialog.tree.topLevelItem(0).text(0) == "/scratch/me/co2rr/prod"

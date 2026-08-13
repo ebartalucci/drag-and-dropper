@@ -11,7 +11,7 @@ import subprocess
 import pytest
 
 from d2d.projects import Projects
-from d2d.sync import Cluster, Rules, SyncError, push, submit
+from d2d.sync import Cluster, Rules, SyncError, browse, push, submit
 
 
 @pytest.fixture
@@ -205,6 +205,102 @@ def test_a_command_carries_its_flags(spy, cluster):
 
     assert spy["shell"] == [
         "cd runs/01.t300 && sbatch --account=xyz energy.bash"]
+
+
+# --- walking the folders out there ------------------------------------------
+
+def listed(monkeypatch, stdout="", returncode=0, stderr=""):
+    """Stand in for the one ssh call a listing is, and record what it asked."""
+    said = []
+
+    def shell(cluster, command, timeout=0):
+        said.append(command)
+        return answer(stdout, returncode, stderr)
+
+    monkeypatch.setattr("d2d.sync.browse.shell", shell)
+    return said
+
+
+def told(*lines):
+    """What a cluster says: its greeting, the mark, where it is, what is in it."""
+    return "\n".join(["Welcome to Daint", browse.MARK, *lines]) + "\n"
+
+
+def test_a_listing_says_which_of_them_are_folders(monkeypatch, cluster):
+    listed(monkeypatch, told("/scratch/me/co2rr", "prod/", "nvt/", "notes.txt"))
+
+    found = browse.listing(cluster, "co2rr", expand=True)
+
+    assert found.path == "/scratch/me/co2rr"
+    assert found.folders == ["nvt", "prod"]
+    assert found.files == ["notes.txt"]
+    assert found.child("prod") == "/scratch/me/co2rr/prod"
+
+
+def test_what_the_login_shell_says_first_is_not_read_as_a_folder(
+        monkeypatch, cluster):
+    """A machine that greets whoever connects greets this too."""
+    listed(monkeypatch, told("/scratch/me", "co2rr/"))
+
+    found = browse.listing(cluster, "")
+
+    assert found.path == "/scratch/me"
+    assert found.folders == ["co2rr"]
+
+
+def test_a_root_written_with_a_variable_is_left_for_the_far_side(
+        monkeypatch, cluster):
+    """'/scratch/$USER' is only a folder once the cluster has read it."""
+    asked = listed(monkeypatch, told("/scratch/me"))
+
+    browse.listing(cluster, "/scratch/$USER", expand=True)
+
+    assert 'cd -- "/scratch/$USER"' in asked[0]
+
+
+def test_a_name_read_out_of_a_listing_means_itself(monkeypatch, cluster):
+    """A folder really called '$USER' is not somebody's login name."""
+    asked = listed(monkeypatch, told("/scratch/me/$USER"))
+
+    browse.listing(cluster, "/scratch/me/$USER")
+
+    assert "cd -- '/scratch/me/$USER'" in asked[0]
+
+
+def test_a_folder_that_is_not_there_says_where_it_was_looked_for(
+        monkeypatch, cluster):
+    listed(monkeypatch, "", returncode=1,
+           stderr="bash: cd: /scratch/me/gone: No such file or directory")
+
+    with pytest.raises(SyncError) as raised:
+        browse.listing(cluster, "gone", expand=True)
+
+    assert "no /scratch/me/gone on daint" in str(raised.value)
+
+
+def test_an_answer_with_nothing_readable_in_it_says_so(monkeypatch, cluster):
+    listed(monkeypatch, "Welcome to Daint\n")
+
+    with pytest.raises(SyncError) as raised:
+        browse.listing(cluster, "co2rr", expand=True)
+
+    assert "login shell" in str(raised.value)
+
+
+def test_a_new_folder_is_made_under_the_one_walked_to(monkeypatch, cluster):
+    made = []
+    monkeypatch.setattr("d2d.sync.browse.make_folder",
+                        lambda cluster, path, timeout=0: made.append(path))
+
+    where = browse.make(cluster, "/scratch/me/co2rr", "new/01.t300")
+
+    assert where == "/scratch/me/co2rr/new/01.t300"
+    assert made == [where]
+
+
+def test_a_new_folder_cannot_climb_out_of_the_one_it_is_made_in(cluster):
+    with pytest.raises(SyncError):
+        browse.make(cluster, "/scratch/me/co2rr", "../elsewhere")
 
 
 # --- the list of commands ---------------------------------------------------

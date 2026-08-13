@@ -61,6 +61,7 @@ from PyQt5.QtWidgets import (
 
 from ..projects import uid
 from ..sync import Remote, Rules, SyncError, human, push, submit
+from .browse_dialog import choose_folder
 from .sync_dialog import ClustersDialog, _faint, _let_go, _line
 
 # which run a top-level row of the tree stands for
@@ -100,13 +101,18 @@ class SendDialog(QDialog):
         # sections above turn on and off as they are answered
         actions = self._actions()
 
+        written = _faint(
+            f"{len(self.runs)} run folder(s) written in {self.folder}"
+            if self.runs else f"the run written into {self.folder}"
+        )
+        # a folder deep in somebody's home is longer than any window: wrapped
+        # rather than left to widen this one past what it can be read in
+        written.setWordWrap(True)
+
         inside = QWidget()
         layout = QVBoxLayout(inside)
         layout.addWidget(QLabel("<b>Send these runs to a cluster</b>"))
-        layout.addWidget(_faint(
-            f"{len(self.runs)} run folder(s) written in {self.folder}"
-            if self.runs else f"the run written into {self.folder}"
-        ))
+        layout.addWidget(written)
         layout.addWidget(self._where())
         layout.addWidget(self._what(), 1)
         layout.addWidget(self._queueing())
@@ -156,6 +162,17 @@ class SendDialog(QDialog):
         )
         self.remote_path.textChanged.connect(self._say_where)
 
+        there = QPushButton("Browse…")
+        there.setToolTip(
+            "walk the cluster's folders instead of typing one; a folder that "
+            "is not there yet can be made from in there"
+        )
+        there.clicked.connect(self._browse_there)
+
+        folder = QHBoxLayout()
+        folder.addWidget(self.remote_path, 1)
+        folder.addWidget(there)
+
         self.known = QComboBox()
         self.known.setToolTip(
             "the folders this project already syncs from, so runs can be sent "
@@ -178,7 +195,7 @@ class SendDialog(QDialog):
         grid.addWidget(QLabel("cluster"), 0, 0)
         grid.addLayout(machine, 0, 1)
         grid.addWidget(QLabel("folder there"), 1, 0)
-        grid.addWidget(self.remote_path, 1, 1)
+        grid.addLayout(folder, 1, 1)
         grid.addWidget(self.known, 2, 1)
         grid.addWidget(self.landing, 3, 1)
         return box
@@ -193,6 +210,28 @@ class SendDialog(QDialog):
         if index >= 0:
             self.cluster.setCurrentIndex(index)
         self.remote_path.setText(remote_path)
+
+    def _browse_there(self) -> None:
+        """
+        Walk the cluster's folders rather than remembering one of them.
+
+        Where the runs go is as often as not a folder that does not exist yet,
+        which is why the browser can make one: walking to where it belongs and
+        making it there is the same answer, checked.
+        """
+        cluster = self._cluster()
+        if cluster is None:
+            QMessageBox.information(
+                self, "Browse",
+                "Add a cluster first: a name and the ssh host you would type "
+                "after 'ssh'."
+            )
+            self._clusters()
+            return
+
+        chosen = choose_folder(cluster, self.remote_path.text().strip(), self)
+        if chosen is not None:
+            self.remote_path.setText(chosen)
 
     def _clusters(self) -> None:
         """Add or edit the machines, and come back to the same choice."""
@@ -237,12 +276,15 @@ class SendDialog(QDialog):
         self.tree.setMinimumHeight(220)
         self.tree.itemChanged.connect(self._on_tick)
 
-        layout = QVBoxLayout(box)
-        layout.addWidget(_faint(
+        hint = _faint(
             "untick a run to leave it here. What actually crosses is worked "
             "out when 'Send' is pressed - a run already out there and "
             "unchanged sends nothing - and is listed here as it goes."
-        ))
+        )
+        hint.setWordWrap(True)
+
+        layout = QVBoxLayout(box)
+        layout.addWidget(hint)
         layout.addWidget(self.tree, 1)
         return box
 

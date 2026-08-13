@@ -19,28 +19,30 @@ folder is, on which machine and under which rules, and moves it either way::
     push.send(up)
     submit.run(cluster, "co2rr/new", ["01.t300"], "energy.bash", command)
 
-Four modules, one for each thing::
+Five modules, one for each thing::
 
     config     what a cluster and a folder are, and the rules on one
     rsync      bringing a folder down; never writes to the cluster
     push       sending a folder up; never deletes anything on it
     submit     handing a run that was sent to the queue
-    transfer   what the three of them share: the flags, ssh, reading rsync
+    browse     what is in a folder out there, so a path is walked to
+    transfer   what the four of them share: the flags, ssh, reading rsync
 
 Kept with the project (see `d2d.projects`), so the rules written once are
 there the next time the window opens and the same sync is one button.
 
 Nothing here needs Qt.
 """
+from .browse import Listing
 from .config import Cluster, Remote, Rules, as_bytes, human
 from .push import Upload
 from .rsync import Item, Plan, Result, SyncError, available, plan, run
 from .submit import Command, Submission
-from . import push, rsync, submit
+from . import browse, push, rsync, submit
 
 __all__ = [
     "Cluster", "Remote", "Rules", "as_bytes", "human",
     "Item", "Plan", "Result", "SyncError", "available", "plan", "run",
-    "Upload", "Command", "Submission",
-    "push", "rsync", "submit",
+    "Upload", "Command", "Submission", "Listing",
+    "browse", "push", "rsync", "submit",
 ]
