@@ -56,14 +56,16 @@ The whole of it
     where it starts a frame of a run that has finished (`continuation`)
     what varies     the axes above
     the launcher    the script that queues it         (`launch`)
+    what to drop    the lines a copy should not keep  (`tidy`, `codes.Fix`)
 
-in that order, so that the folder names read outermost-first and the job name
-in the launcher is the folder it sits in.
+in that order, so that the folder names read outermost-first, the job name in
+the launcher is the folder it sits in, and the last step sees the folder as it
+will be written.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from pathlib import Path
 
@@ -98,7 +100,7 @@ class Axis:
 
     @property
     def name(self) -> str:
-        return self.label or derive.short_name(self.key)
+        return self.label or derive.short_name(self.key) or "system"
 
     def describe(self) -> str:
         shown = ", ".join(str(value) for value in self.values[:4])
@@ -127,6 +129,10 @@ def plan(
     copy=(),
     script=None,
     job_name: bool = True,
+    fixes=(),
+    make=None,
+    start=None,
+    launcher_variables=None,
 ) -> list[Run]:
     """
     Every run a deck and a set of choices come to, before any is written.
@@ -155,14 +161,27 @@ def plan(
     script, job_name
         The launcher to copy into each folder, and whether its job name
         follows the folder.
+    fixes
+        The lines of the deck or the launcher that this copy of them should
+        not keep, commented out: `codes.Code.fixes`. Last, because it is the
+        finished run folder they are wrong in - see `tidy`.
+    make, start, launcher_variables
+        Which code's recipes to make the runs with, how one of its runs is
+        carried on from a finished one, and how to read what a launch script
+        of its own fills a deck in with. CP2K's by default. Everything between
+        those steps - what varies, the files to copy in, the launcher - is the
+        same work whichever code wrote the deck, which is why they are the only
+        ones a caller has to say; `inputs.codes` holds them for each code so
+        that a window offering several passes `**code.plans()`.
 
     Returns
     -------
     The runs, in the order their folders sort. Nothing has been written.
     """
-    made = derive.make(recipe, deck, **(options or {}))
+    made = (make or derive.make)(recipe, deck, **(options or {}))
     if start_from:
-        made = continue_from(made, start_from, which=which, n=n,
+        made = (start or continue_from)(
+                             made, start_from, which=which, n=n,
                              name=geometry, format=geometry_format,
                              coord_key=coord_key, cell=cell,
                              positions=positions)
@@ -170,8 +189,71 @@ def plan(
     if copy:
         attach_files(made, copy)
     if script:
-        launch.attach(made, script, job_name=job_name)
+        launch.attach(made, script, job_name=job_name,
+                      variables=launcher_variables)
+    if fixes:
+        tidy(made, fixes, launcher=Path(str(script)).name if script else "")
     return made
+
+
+def tidy(runs, fixes, launcher: str = "") -> list[Run]:
+    """
+    Comment out the lines a run folder was copied with and should not keep.
+
+    The last step, and the only one that reads what the ones before it made:
+    a deck that fills itself in from a template and a launcher that fills the
+    deck in are both right where they were written and both wrong in a folder
+    that already holds the finished deck.
+
+    What those lines are is the code's, not this function's - see
+    `codes.Fix`. Each is applied to one run's own copy, and what it did is
+    said in that run's changes, so a preview shows it before anything lands.
+    """
+    runs = list(runs)
+    for run in runs:
+        for fix in fixes:
+            if fix.where == "deck":
+                done = fix.do(run.deck)
+            elif launcher:
+                done = _fix_attachment(run, launcher, fix)
+            else:
+                continue
+            if done:
+                run.changes.append(fix.done or f"{fix.key}: {done} line(s) "
+                                               f"commented out")
+    return runs
+
+
+def _fix_attachment(run: Run, name: str, fix) -> int:
+    """
+    One fix applied to a file that was going to be copied in as it is.
+
+    The launcher is usually a path rather than text - `launch.attach` copies
+    the file somebody wrote - so it is read here, changed, and becomes an
+    attachment written out of text instead. Its permissions come across with
+    it, because a launcher that was executable still has to be.
+    """
+    for index, attachment in enumerate(run.attachments):
+        if attachment.name != name:
+            continue
+
+        text = attachment.text
+        if text is None and attachment.source is not None:
+            try:
+                text = Path(attachment.source).read_text()
+            except OSError as exc:
+                run.notes.append(f"{name} could not be read to change it: {exc}")
+                return 0
+        if text is None:
+            return 0
+
+        changed, done = fix.do(text)
+        if not done:
+            return 0
+        run.attachments[index] = replace(attachment, source=None, text=changed,
+                                         mode=attachment.mode)
+        return done
+    return 0
 
 
 def expand(runs, axes, *, together: bool = False) -> list[Run]:
@@ -276,6 +358,11 @@ def _vary(run: Run, axis: Axis, value) -> str:
     A file axis is the interesting one: the file goes into the folder and the
     deck is pointed at the name it will have there, never at where it was
     found, so that the run folder is the whole of the run.
+
+    A file axis with no key at all is the same thing for a deck that names no
+    files - a GROMACS '.mdp', whose system is named by grompp in the launch
+    script. The file goes in the folder and nothing is written into the deck,
+    which is all there is to do and is worth being able to say.
     """
     if not axis.files:
         assign(run.deck, axis.key, value, run.changes, run.notes)
@@ -285,6 +372,10 @@ def _vary(run: Run, axis: Axis, value) -> str:
     run.attach(Attachment(source.name, source=source, note="the system"))
     if not source.is_file():
         run.notes.append(f"{source} is not there to be copied in")
+
+    if not axis.key:
+        run.changes.append(f"{source.name} copied in")
+        return source.stem
 
     assign(run.deck, axis.key, source.name, run.changes, run.notes)
     _format_of(run, axis.key, source)
@@ -338,6 +429,12 @@ def parse_axes(text: str) -> list[Axis]:
         MOTION/MD/TEMPERATURE = 300, 400, 500
         cutoff: $PW_CUTOFF = 400, 600
         @file $PDBFILE = systems/a.pdb, systems/b.pdb
+        @file = systems/a.gro, systems/b.gro
+
+    The last is a file axis with no key: the file is copied into each run
+    folder and nothing is written into the deck, which is what a series over
+    the system comes to for a deck that does not name one - a GROMACS '.mdp',
+    whose structure grompp is told about in the launch script.
 
     Blank lines and '#' comments are skipped, as is anything without an '='.
     """
@@ -350,7 +447,7 @@ def parse_axes(text: str) -> list[Axis]:
         left, values = line.split("=", 1)
         key, label, files = _key_of(left)
         wanted = [value.strip() for value in values.split(",") if value.strip()]
-        if key and wanted:
+        if (key or files) and wanted:
             axes.append(Axis(key, wanted, label, files))
     return axes
 

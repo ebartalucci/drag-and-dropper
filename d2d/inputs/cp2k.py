@@ -53,6 +53,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .errors import AmbiguousPath, InputError
+
 # '${NAME}' and bare '$NAME', which is what CP2K expands
 _BRACED = re.compile(r"\$\{([A-Za-z_]\w*)\}")
 _BARE = re.compile(r"\$([A-Za-z_]\w*)")
@@ -66,18 +68,10 @@ _STEP = re.compile(r"^([^\[\]]+?)\s*(?:\[(.*)\])?$")
 MAX_INCLUDE_DEPTH = 20
 
 
-class InputError(ValueError):
-    """A deck that could not be read, or a change that could not be made."""
-
-
-class AmbiguousPath(InputError):
-    """
-    A path that is in the deck more than once.
-
-    Which is not a mistake - the same keyword under both halves of an
-    @IF/@ELSE is the ordinary way of writing a switch - so it is refused
-    rather than guessed at, and the message says where each one is.
-    """
+# `InputError` and `AmbiguousPath` are still imported from here, and are
+# `d2d.inputs.errors`': one deck that could not be read is the same thing to
+# whoever is holding it whether CP2K or LAMMPS wrote it.
+__all__ = ["AmbiguousPath", "Input", "InputError", "expand"]
 
 
 # --- the lines a deck is made of ------------------------------------------
@@ -119,6 +113,28 @@ class Blank(Node):
 
 class Comment(Node):
     kind = "comment"
+
+
+class Commented(Node):
+    """
+    A piece of a deck that has been commented out, kept as it was written.
+
+    What `Input.comment_out` leaves behind: the lines are still there, with a
+    '#' in front of each, so that whoever opens the run folder can see what
+    was turned off and turn it back on by hand. It is one node rather than one
+    per line because it stands where the section stood, and nothing that walks
+    the deck should find a keyword inside a comment.
+    """
+
+    kind = "comment"
+
+    def __init__(self, lines, **rest):
+        lines = list(lines)
+        super().__init__(raw=lines[0] if lines else "", **rest)
+        self.commented = lines
+
+    def lines(self) -> list[str]:
+        return list(self.commented)
 
 
 class Keyword(Node):
@@ -708,6 +724,26 @@ class Input:
             return 0
         return sum(_drop(file.root, targets) for file in self.files.values())
 
+    def comment_out(self, path, marker: str = "#") -> int:
+        """
+        Comment out everything at a path, and say how much went.
+
+        `remove` with the lines left in the file. Which is what somebody
+        editing a deck by hand does to a section that is in the way - an
+        &EXT_RESTART naming a file the new run has no business restarting from
+        - because the next person to open the folder can see what was turned
+        off, and turn it back on.
+
+        A section goes with everything inside it, and a path that is already
+        commented out is not there to be found, so pressing it twice does
+        nothing the second time.
+        """
+        targets = {id(o.node) for o in self.find(path)}
+        if not targets:
+            return 0
+        return sum(_comment(file.root, targets, marker)
+                   for file in self.files.values())
+
     def _reach(self, steps) -> tuple:
         """
         The section at a path, making any of it that is not there.
@@ -834,7 +870,7 @@ class Input:
         known = {name.upper() for name in self.variables()}
         used: list[str] = []
         for node, _path, _file, _chain in self.walk():
-            for name in _referenced(getattr(node, "raw", "")):
+            for name in _referenced(_current(node)):
                 if name.upper() not in known and name not in used:
                     used.append(name)
         return used
@@ -983,16 +1019,23 @@ class Input:
                     lineno=child.lineno,
                 )
                 made.end_raw = child.end_raw
+                # a node that was changed renders itself rather than the text
+                # it came in as, and that has to survive being flattened -
+                # otherwise resolving an edited deck gives back the deck
+                # before the edit, or a blank line for a keyword that was added
+                made.edited = child.edited
                 into.children.append(made)
                 self._flatten_section(child, made, file, variables, seen,
                                       conditions)
             elif isinstance(child, Keyword):
-                into.children.append(Keyword(
+                kept = Keyword(
                     name=child.name, value=expand(child.value, variables),
                     indent=child.indent, gap=child.gap, trailing=child.trailing,
                     raw=expand(child.raw, variables), origin=child.origin,
                     lineno=child.lineno,
-                ))
+                )
+                kept.edited = child.edited
+                into.children.append(kept)
             else:
                 into.children.append(Node(raw=child.raw, origin=child.origin,
                                           lineno=child.lineno))
@@ -1158,6 +1201,24 @@ def _copy_node(node: Node) -> Node:
     return clone
 
 
+def _current(node: Node) -> str:
+    """
+    What a line says now, which is not `raw` once it has been edited.
+
+    Anything asking what the deck refers to has to ask this rather than the
+    text it was read as, or a keyword whose '${CUTOFF}' was filled in a moment
+    ago goes on being reported as waiting for it.
+
+    A section renders its own head line only: `lines()` on one gives the whole
+    of what is inside it, which would be the deck several times over.
+    """
+    if not node.edited:
+        return node.raw
+    if isinstance(node, Section):
+        return f"&{node.name} {node.param}"
+    return "\n".join(node.lines())
+
+
 # --- paths ----------------------------------------------------------------
 
 def _steps(path) -> list:
@@ -1232,6 +1293,21 @@ def _drop(section: Section, targets: set) -> int:
         kept.append(child)
     section.children = kept
     return taken
+
+
+def _comment(section: Section, targets: set, marker: str) -> int:
+    """These exact nodes turned into the comments of themselves."""
+    done = 0
+    for index, child in enumerate(section.children):
+        if id(child) in targets:
+            section.children[index] = Commented(
+                [marker + line for line in child.lines()],
+                origin=child.origin, lineno=child.lineno,
+                conditions=child.conditions)
+            done += 1
+        elif isinstance(child, Section):
+            done += _comment(child, targets, marker)
+    return done
 
 
 # --- variables ------------------------------------------------------------

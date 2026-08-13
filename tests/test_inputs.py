@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from d2d.inputs import continuation, cp2k, derive, launch, series
+from d2d.inputs import codes, continuation, cp2k, derive, launch, series
 from d2d.inputs import motion as blocks
 
 DATA = Path(__file__).parent / "data"
@@ -59,6 +59,56 @@ SCRIPT = """\
 #SBATCH --time=24:00:00
 
 srun cp2k.psmp -i energy.inp
+"""
+
+# the shape their own launchers have: the deck is a template that the run
+# script seds into place on the way past, which is exactly what a folder
+# holding a finished deck does not want done to it
+TEMPLATED = """\
+#!/bin/bash
+#SBATCH --job-name=water-npt
+
+template="energy"
+project_file="water"
+
+fill_template () {
+    sed -e "s/EXTERNAL_RUN_TYPE/${run_type}/g" \\
+        "${template}.inp" > "${template}_run.inp"
+}
+
+run_type="MD"
+fill_template
+srun cp2k.psmp -i "${template}_run.inp" -o "${project_file}.out"
+"""
+
+# a deck that carries a run on: the geometry off the '.restart' the last one
+# wrote, and the density off its wavefunction. Two different restarts.
+RESTARTING = """\
+&GLOBAL
+  PROJECT water
+  RUN_TYPE MD
+&END GLOBAL
+
+&FORCE_EVAL
+  METHOD QS
+  &DFT
+    WFN_RESTART_FILE_NAME npt-RESTART.wfn
+    &SCF
+      SCF_GUESS RESTART
+    &END SCF
+  &END DFT
+&END FORCE_EVAL
+
+&MOTION
+  &MD
+    ENSEMBLE NVT
+    TEMPERATURE 300
+  &END MD
+&END MOTION
+
+&EXT_RESTART
+   RESTART_FILE_NAME npt-1.restart
+&END
 """
 
 # two frames of two atoms, in the extended xyz this library reads and writes
@@ -159,6 +209,15 @@ def kept(tmp_path, monkeypatch):
 def script(tmp_path):
     path = tmp_path / "run.sh"
     path.write_text(SCRIPT)
+    path.chmod(0o750)
+    return path
+
+
+@pytest.fixture
+def templated(tmp_path):
+    """A launcher that fills its deck in from a template on the way past."""
+    path = tmp_path / "run.sh"
+    path.write_text(TEMPLATED)
     path.chmod(0o750)
     return path
 
@@ -605,6 +664,101 @@ def test_a_launch_script_that_is_not_there_is_said_rather_than_raised(deck,
                                                                      tmp_path):
     runs = launch.attach(derive.same(deck), tmp_path / "gone.sh")
     assert "could not be read" in " ".join(runs[0].notes)
+
+
+# --- the lines a copy of somebody's run should not keep ---------------------
+
+
+def test_the_lines_that_call_a_shell_function_are_commented_and_not_its_own():
+    text, done = launch.comment_calls(TEMPLATED, "fill_template")
+
+    assert done == 1
+    assert "\n#fill_template\n" in text
+    assert "fill_template () {" in text, "the function itself stays"
+    assert 'srun cp2k.psmp -i "${template}_run.inp"' in text
+
+
+def test_a_call_continued_with_a_backslash_is_commented_to_its_end():
+    text, done = launch.comment_calls(
+        "fill_template a \\\n    b \\\n    c\necho done\n", "fill_template")
+
+    assert done == 3
+    assert text == "#fill_template a \\\n#    b \\\n#    c\necho done\n"
+
+
+def test_a_script_that_never_calls_it_is_left_byte_for_byte():
+    text, done = launch.comment_calls(SCRIPT, "fill_template")
+    assert (text, done) == (SCRIPT, 0)
+
+
+def test_commenting_the_same_call_out_twice_does_nothing_the_second_time():
+    once, _ = launch.comment_calls(TEMPLATED, "fill_template")
+    twice, done = launch.comment_calls(once, "fill_template")
+    assert (twice, done) == (once, 0)
+
+
+def test_a_commented_out_section_is_still_in_the_file_and_no_longer_in_the_deck():
+    deck = cp2k.Input.from_text(RESTARTING, name="energy.inp")
+
+    assert deck.comment_out("EXT_RESTART") == 1
+    assert "EXT_RESTART" not in deck
+    assert deck.text().splitlines()[-3:] == [
+        "#&EXT_RESTART",
+        "#   RESTART_FILE_NAME npt-1.restart",
+        "#&END",
+    ]
+
+
+def test_what_a_commented_out_section_leaves_reads_back_as_a_comment():
+    deck = cp2k.Input.from_text(RESTARTING, name="energy.inp")
+    deck.comment_out("EXT_RESTART")
+
+    again = cp2k.Input.from_text(deck.text(), name="energy.inp")
+    assert again.text() == deck.text()
+    assert "EXT_RESTART" not in again.resolve()
+
+
+def test_commenting_a_section_out_twice_does_nothing_the_second_time():
+    deck = cp2k.Input.from_text(RESTARTING, name="energy.inp")
+    deck.comment_out("EXT_RESTART")
+    assert deck.comment_out("EXT_RESTART") == 0
+
+
+def test_the_wavefunction_restart_is_not_what_the_general_one_takes_out():
+    """The two are different things, and only one of them is a continuation."""
+    deck = cp2k.Input.from_text(RESTARTING, name="energy.inp")
+    deck.comment_out("EXT_RESTART")
+
+    assert deck[derive.PATHS["wfn_restart"]] == "npt-RESTART.wfn"
+    assert deck[derive.PATHS["scf_guess"]] == "RESTART"
+
+
+def test_a_series_comments_out_what_it_is_told_to_in_every_run(templated,
+                                                              tmp_path):
+    deck = cp2k.Input.from_text(RESTARTING, name="energy.inp")
+    runs = series.plan(deck, vary="MOTION/MD/TEMPERATURE = 300, 400",
+                       script=templated, fixes=codes.CP2K.fixes,
+                       **codes.CP2K.plans())
+
+    for run in runs:
+        run.write(tmp_path / "runs")
+        assert "&EXT_RESTART commented out" in run.changes
+
+    folder = tmp_path / "runs" / "01.temperature300"
+    assert "#&EXT_RESTART" in (folder / "energy.inp").read_text()
+
+    written = (folder / "run.sh").read_text()
+    assert "\n#fill_template\n" in written
+    assert launch.job_name_of(written) == "temperature300", \
+        "the job name still follows the folder"
+    assert (folder / "run.sh").stat().st_mode & 0o111, \
+        "and a launcher rewritten from its text is still executable"
+
+
+def test_a_run_told_to_change_nothing_says_nothing_was_changed(deck, script):
+    runs = series.plan(deck, script=script, fixes=codes.CP2K.fixes,
+                       **codes.CP2K.plans())
+    assert not any("commented out" in change for change in runs[0].changes)
 
 
 # --- carrying on from a run that has finished -------------------------------

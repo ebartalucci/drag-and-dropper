@@ -6,7 +6,8 @@ this writes what the next ones are asked to do - open the deck a run used,
 say what should be different about each of them, and write them out.
 
     open a deck    clicked in Projects, on the left: an .inp, its .inc files
-                   followed. Or 'New deck', for an empty one
+                   followed - or a 'lammps.in' and the files it includes.
+                   Or 'New deck', for an empty one
     the folder     what goes in every run beside the deck: the launcher, a
                    topology, a structure - added by hand
     change it      one of its @SET variables
@@ -33,6 +34,51 @@ CP2K keywords; this tab is a form over `inputs.series.plan`. Nothing is
 written until 'Write runs', and what is written is the whole run folder - the
 deck, its includes, its structure and its launcher - so a run stands on its
 own wherever it is moved to.
+
+More than one code
+------------------
+'Code' at the top says whose deck is open. It is a CP2K deck, a LAMMPS script
+or a GROMACS '.mdp', and it is set by clicking one rather than by choosing it
+first: a 'lammps.in' clicked while the tab is on CP2K switches the tab and
+opens, which is the answer to 'why is this greyed out' being asked before it
+has been.
+
+They are the same tab because they are the same work. A series over a
+temperature, the files that go in every folder, the launcher, writing them and
+sending them to a machine are one pipeline whichever code runs at the end of
+it; only what a deck is and where a run starts differ, and those live on the
+`Code` in `inputs.codes` rather than in branches here. What changes with the
+code is what the form says::
+
+    CP2K     @SET variables       a frame of a finished run, as an .xyz
+             MOTION/MD/...        the &MOTION blocks kept under a name
+    LAMMPS   variables            the system that run wrote, as its data file
+             fix[2], $temp        the included blocks kept under a name
+    GROMACS  define, and what     the .gro it ended on and the .cpt beside it
+             is still waiting     the .mdp blocks kept under a name
+             ref_t, nsteps
+
+GROMACS is the one whose deck names no system - grompp does, in the launch
+script - so the rows that ask where to write one are not shown at all, a
+continuation says which 'grompp -c' line has to pick the file up, and a '.top'
+added to the run folder brings the '.itp's it includes with it.
+
+Lines a copy should not keep
+----------------------------
+Under the launch script is a button per `codes.Code.fixes` - none for a code
+that has none, two for CP2K:
+
+    Comment out fill_template   the launcher seds a template into the deck it
+                                runs, and these folders already hold the
+                                finished deck
+    Comment out &EXT_RESTART    the deck carries a run on off a '.restart'
+                                that is not here; a new run made out of the
+                                same deck is not that run
+
+They stay pressed, because the runs are worked out again from this form on
+every 'Preview', and the lines are commented rather than cut so that what was
+turned off can be read - and turned back on - in the folder it lands in. The
+deck and the script on the disk are not touched, as with everything else here.
 
 Changing a file before it is written
 ------------------------------------
@@ -62,9 +108,16 @@ is the last step and the one after 'Write runs':
                        and - once they are there - handed to its queue
 
 It is `send_dialog` over `d2d.sync.push` and `d2d.sync.submit`, the same
-rsync-over-ssh the Lab deck brings data down with, pointed the other way. It
-only ever offers what this tab has actually written, so what is sent is what
-was previewed here.
+rsync-over-ssh the Lab deck brings data down with, pointed the other way.
+
+The button is live whether or not this session wrote anything. Runs written
+here go up as they were written, so what is sent is what was previewed; with
+nothing written, it asks which folder, and every folder inside the one chosen
+is a run - a folder with none inside it being a single run and sent as itself.
+That is the whole of what is worked out from the disk. Which of them really go
+up is ticked in the send window, and the launch script is named there rather
+than looked for: a batch written last week and never sent, because a key had
+expired or the machine was down, is sent by pointing at it.
 
 Naming a file
 -------------
@@ -110,8 +163,8 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ..inputs import continuation, derive, launch, motion, series
-from ..inputs.cp2k import Input, InputError
+from ..inputs import codes, derive, launch, series
+from ..inputs.errors import InputError
 from .send_dialog import SendDialog
 from .session import Session
 from .widgets import FolderChooser
@@ -122,25 +175,9 @@ NOTHING = "(none)"      # the same 'no project' entry the Analysis tab offers
 # where a deck is opened from
 NO_DECK = "no deck open — click one in Projects, on the left"
 
-# what the tree shows unless it is asked for everything: the files a deck is
-# made of, plus the .restart CP2K writes, which is a deck in its own right
-DECKS = ["*.inp", "*.inc", "*.restart"]
-DECK_FILES = {".inp", ".inc", ".restart"}
-
-# the recipes the menu offers. The rest of `derive.RECIPES` still works and is
-# still there to be called; this is what the tab puts in front of somebody.
-OFFERED = ("same", "run_type")
-
 # how much of a file the reading panel will show. Past this it is a
 # trajectory or a wavefunction, and printing it would only hang the window.
 MOST = 400_000
-
-# what a series over one thing usually varies, shown in the empty box
-SERIES_EXAMPLES = "\n".join([
-    "MOTION/MD/TEMPERATURE = 300, 400, 500",
-    "$PW_CUTOFF = 300, 400, 500, 600",
-    "@file $PDBFILE = a.pdb, b.pdb",
-])
 
 # which frame a continuation starts from: what it is called, and what to pass
 FRAMES = [
@@ -153,17 +190,9 @@ FRAMES = [
 # the options that mean 'leave whatever the deck says' when the box is empty
 UNSET = ("max_iter", "steps", "timestep")
 
-# Where the saved motion blocks live is `inputs.motion`'s business; this is
-# only what a project's own folder is called, for the tooltip that says so.
-MOTION_FOLDER = motion.FOLDER
-MOTION_FILES = motion.SUFFIXES
-
 # how a block of the project's own is told from one that follows you between
 # projects, in a menu that offers both
 HERE = "  (this project)"
-
-# where a deck usually keeps the file its system is in, best guess first
-SYSTEM_VARIABLES = ("PDBFILE", "COORD", "STRUCTURE", "XYZFILE", "SYSTEM")
 
 # what the reading panel says about itself, which is the whole of what makes
 # typing into a preview safe to do
@@ -194,7 +223,10 @@ class InputsTab(QWidget):
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
         self.session = session
-        self.deck: Input | None = None
+        # whose deck is open. Set by clicking one far more often than by the
+        # menu, and everything the form says about a deck comes off it.
+        self.code = codes.get(codes.DEFAULT)
+        self.deck = None
         self.source: Path | None = None
         self.runs: list = []
         # the files added by hand, copied into every run folder as they are
@@ -213,7 +245,7 @@ class InputsTab(QWidget):
         self._pickers: list = []
         self._form_pickers: list = []   # the ones the recipe form owns
         self._take = None
-        # the recipe form's motion field, while there is one
+        # the recipe form's saved-block field, while there is one
         self.motion: QComboBox | None = None
 
         splitter = QSplitter(Qt.Horizontal)
@@ -253,20 +285,38 @@ class InputsTab(QWidget):
 
     def _toolbar(self) -> QVBoxLayout:
         """
-        What is open, and the one deck that cannot be clicked open.
+        Whose deck is open, what is open, and the one that cannot be clicked.
 
         A deck is opened by clicking it in Projects, on the left - which is
         where the decks are - so there is no 'Open…' here to do the same thing
         through a file dialog. A new deck is the exception: it is not anywhere
-        to be clicked yet.
+        to be clicked yet, so it is the one thing the code menu has to be set
+        for first.
+
+        The menu is otherwise something to read rather than something to use.
+        Clicking a 'lammps.in' sets it, because what somebody clicked is a
+        better answer to 'which code' than what they chose a minute ago.
         """
+        self.codes = QComboBox()
+        for code in codes.CODES.values():
+            self.codes.addItem(code.label, code.key)
+        self.codes.setCurrentIndex(max(self.codes.findData(self.code.key), 0))
+        self.codes.setToolTip(
+            "which code's inputs these are. Clicking a deck in Projects sets "
+            "it; choosing it here is for 'New deck', and for what the form "
+            "offers before one is open."
+        )
+        self.codes.currentIndexChanged.connect(self._code_chosen)
+
         new = QPushButton("New deck")
-        new.setToolTip("an empty &GLOBAL and &FORCE_EVAL to build on")
+        new.setToolTip("an empty one of this code's decks to build on")
         new.clicked.connect(self.new_deck)
 
         self.label = _faint(NO_DECK)
 
         row = QHBoxLayout()
+        row.addWidget(QLabel("Code"))
+        row.addWidget(self.codes)
         row.addWidget(self.label, 1)
         row.addWidget(new)
 
@@ -306,7 +356,10 @@ class InputsTab(QWidget):
 
         self.model = QFileSystemModel()
         self.model.setFilter(QDir.AllDirs | QDir.Files | QDir.NoDotAndDotDot)
-        self.model.setNameFilters(DECKS)
+        # every code's decks, not only the one the menu is on: a deck is
+        # opened by clicking it, and a file that had to be found before it
+        # could be clicked would be a file nobody found
+        self.model.setNameFilters(codes.patterns())
         self.model.setNameFilterDisables(False)   # hide them, do not grey them
 
         self.tree = QTreeView()
@@ -401,9 +454,10 @@ class InputsTab(QWidget):
         self.variables.setMaximumHeight(84)
         self.variables.setSelectionMode(QAbstractItemView.SingleSelection)
         self.variables.itemDoubleClicked.connect(self._edit_variable)
+        self.variables_label = QLabel(self.code.variables_called)
         self.variables.setToolTip(
-            "the @SET variables. Double-click one to change it - which is how "
-            "a deck waiting on a launcher gets filled in"
+            f"the {self.code.variables_called}. Double-click one to change it "
+            f"- which is how a deck waiting on a launcher gets filled in"
         )
 
         panel = QWidget()
@@ -415,8 +469,9 @@ class InputsTab(QWidget):
         layout.addWidget(self.files, 1)
         layout.addLayout(buttons)
         layout.addLayout(self._launcher())
+        layout.addWidget(self._fixes())
         layout.addWidget(_line())
-        layout.addWidget(QLabel("@SET variables"))
+        layout.addWidget(self.variables_label)
         layout.addWidget(self.variables)
         return panel
 
@@ -428,7 +483,9 @@ class InputsTab(QWidget):
             "copied into every run folder as it was written, with the queue's "
             "job name changed to the run's own"
         )
-        self.script.textChanged.connect(lambda _text: self._refresh_files())
+        # the launcher is half of a templated deck - it is where '${myfile}'
+        # gets its value - so changing it changes the variables list too
+        self.script.textChanged.connect(lambda _text: self._launcher_changed())
 
         pick = self._picker(lambda path: self.script.setText(str(path)),
                             "the launch script")
@@ -442,6 +499,62 @@ class InputsTab(QWidget):
         row.addWidget(pick)
         row.addWidget(browse)
         return row
+
+    def _fixes(self) -> QWidget:
+        """
+        The lines this copy of somebody's run should not keep, a button each.
+
+        Left in rather than taken out by a rule: a deck and a launcher written
+        for one folder carry a little of that folder with them - a sed that
+        fills a template in, a section that restarts off a file which is not
+        here - and whether those are in the way is something only the person
+        making the runs knows. Which lines they could be is the code's, out of
+        `codes.Code.fixes`, so this builds whatever the open code has and
+        knows nothing about any of them.
+
+        They are pressed rather than typed, and they stay pressed: the runs
+        are worked out again from this form on every 'Preview', and a button
+        that only did it once would be undone by the next one.
+        """
+        self.fixes = QWidget()
+        self.fix_buttons: list = []
+
+        layout = QVBoxLayout(self.fixes)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self._refresh_fixes()
+        return self.fixes
+
+    def _refresh_fixes(self) -> None:
+        """The buttons of whichever code is open, the last code's gone."""
+        layout = self.fixes.layout()
+        while layout.count():
+            widget = layout.takeAt(0).widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.fix_buttons = []
+
+        for fix in self.code.fixes:
+            # '&' is Qt's mnemonic marker, and a CP2K section is named with
+            # one: '&EXT_RESTART' would come out as '_EXT_RESTART' with the E
+            # underlined. Doubled here rather than in `codes`, where the label
+            # is the name of the thing rather than something for a widget.
+            button = QPushButton(fix.label.replace("&", "&&"))
+            button.setCheckable(True)
+            button.setToolTip(fix.hint)
+            button.toggled.connect(self._fix_toggled)
+            layout.addWidget(button)
+            self.fix_buttons.append((fix, button))
+        self.fixes.setVisible(bool(self.code.fixes))
+
+    def _fix_toggled(self, _on: bool) -> None:
+        """Show it: the runs are cheap to work out, and this is about them."""
+        if self.runs:
+            self.preview()
+
+    def _fixes_wanted(self) -> list:
+        """The fixes whose buttons are down, for the runs about to be made."""
+        return [fix for fix, button in self.fix_buttons if button.isChecked()]
 
     def _right(self) -> QWidget:
         """What the runs are, what they come to, and whatever is being read."""
@@ -463,9 +576,8 @@ class InputsTab(QWidget):
         is a box that can be left alone.
         """
         self.recipe = QComboBox()
-        for key in OFFERED:
-            self.recipe.addItem(derive.RECIPES[key].label, key)
-        self.recipe.setToolTip("what the runs are; 'Same deck' changes nothing")
+        self.recipe.setToolTip("what the runs are; the first changes nothing")
+        self._refresh_recipes()
         self.recipe.currentIndexChanged.connect(self._recipe_changed)
 
         self.recipe_note = _faint("")
@@ -516,7 +628,7 @@ class InputsTab(QWidget):
         )
 
         self.vary = _mono(QPlainTextEdit())
-        self.vary.setPlaceholderText(SERIES_EXAMPLES)
+        self.vary.setPlaceholderText(self.code.series_examples)
         self.vary.setMaximumHeight(72)
         self.vary.setToolTip(
             "one per line: a path or a $VARIABLE, '=', then the values to "
@@ -575,11 +687,7 @@ class InputsTab(QWidget):
         self.starts = QGroupBox("Start from a finished run")
         self.starts.setCheckable(True)
         self.starts.setChecked(False)
-        self.starts.setToolTip(
-            "the geometry a previous run ended at, written into the new "
-            "folder and read by the new deck - dynamics into an optimisation, "
-            "an optimisation into a single point"
-        )
+        self.starts.setToolTip(self.code.start_hint)
         self.starts.toggled.connect(self._count)
 
         self.from_run = QLineEdit()
@@ -609,20 +717,9 @@ class InputsTab(QWidget):
 
         self.from_file = QLineEdit()
         self.from_file.setPlaceholderText("whatever the folder turns out to hold")
-        self.from_file.setToolTip(
-            "the file the geometry is taken out of, when the folder holds "
-            "more than one worth reading: a trajectory to take a frame of, or "
-            "the single structure a single point starts on. What is taken is "
-            "written into every run folder and the deck pointed at it."
-            "\n\nWith a folder named above, this only says which of its files "
-            "the frames come from - the rest of the run is still read with "
-            "it. On its own, it is all that is read."
-            "\n\nA file that is not a structure - a topology, a wavefunction "
-            "- is not this: add it under 'What goes in every run folder' and "
-            "it is copied in untouched."
-        )
+        self.from_file.setToolTip(self.code.start_file_hint)
         file_pick = self._picker(lambda path: self.from_file.setText(str(path)),
-                                 "the trajectory or structure to start from")
+                                 "the file to start from")
         file_browse = QPushButton("…")
         file_browse.setMaximumWidth(30)
         file_browse.clicked.connect(self.choose_source_file)
@@ -657,19 +754,29 @@ class InputsTab(QWidget):
         )
 
         self.coord_key = QLineEdit()
-        self.coord_key.setPlaceholderText(derive.PATHS["coord_file"])
+        self.coord_key.setPlaceholderText(self.code.coord_key())
         self.coord_key.setToolTip(
-            "where the deck says which file its coordinates are in. A deck "
-            "that reaches it through a variable takes '$PDBFILE' instead."
+            "where the deck says which file its system is in. A deck that "
+            "reaches it through a variable takes '$PDBFILE' - or, in a LAMMPS "
+            "script, '$myfile' - instead."
         )
+
+        # kept, because which of these rows the form asks depends on the code:
+        # a LAMMPS run is carried on from the whole system its last run wrote,
+        # so there is no frame to pick and no format to write it in
+        self.start_label = QLabel(self.code.start_label)
+        self.frames_label = QLabel("Frame")
+        self.written_as_label = QLabel("Written as")
+        self.read_by_label = QLabel("Read by")
 
         layout = QFormLayout(self.starts)
         layout.addRow("The finished run", where)
         layout.addRow("", self.found)
-        layout.addRow("Frames out of", out_of)
-        layout.addRow("Frame", picked)
-        layout.addRow("Written as", self.geometry_format)
-        layout.addRow("Read by", self.coord_key)
+        layout.addRow(self.start_label, out_of)
+        layout.addRow(self.frames_label, picked)
+        layout.addRow(self.written_as_label, self.geometry_format)
+        layout.addRow(self.read_by_label, self.coord_key)
+        self._say_what_the_code_wants()
         return self.starts
 
     def _use_run(self, path: Path) -> None:
@@ -688,7 +795,7 @@ class InputsTab(QWidget):
         if not folder:
             self.found.setText("")
             return
-        said = continuation.what_is_read(folder)
+        said = self.code.what_is_read(folder)
         self.found.setText(f"read as: {said}" if said
                            else "nothing there this library knows how to read")
 
@@ -702,13 +809,15 @@ class InputsTab(QWidget):
         self.write.clicked.connect(self.write_runs)
 
         # the step after writing them: onto the machine they are meant to run
-        # on. Off until something has been written, because what is sent is
-        # folders that exist rather than a preview.
+        # on. Always live, because folders on the disk are what is sent and
+        # they are still there tomorrow - a send that failed for a reason
+        # outside this window, an expired key most of all, is retried by
+        # pressing this again, in this session or in the next one.
         self.send = QPushButton("Send to cluster…")
-        self.send.setEnabled(False)
         self.send.setToolTip(
-            "send the folders that were just written up to a cluster, and - "
-            "once they are there - hand them to its queue"
+            "send run folders up to a cluster, and - once they are there - "
+            "hand them to its queue. The folders just written, or, if none "
+            "were, a folder chosen on the disk"
         )
         self.send.clicked.connect(self.send_runs)
 
@@ -974,8 +1083,9 @@ class InputsTab(QWidget):
             return
         if path.is_dir():
             return
-        if path.suffix.lower() in DECK_FILES:
-            self.load(path)
+        code = codes.for_path(path)
+        if code is not None:
+            self.load(path, code)
             return
         self._view_path(path)
 
@@ -995,19 +1105,107 @@ class InputsTab(QWidget):
             self._picked(path)
 
     def _on_filter_changed(self, _state) -> None:
-        self.model.setNameFilters([] if self.everything.isChecked() else DECKS)
+        self.model.setNameFilters(
+            [] if self.everything.isChecked() else codes.patterns())
 
-    def new_deck(self) -> None:
-        self.deck = Input.new(project=self.session.project_dir.name or "project")
+    # ---------------------------------------------------------------- codes
+
+    def _code_chosen(self, _index: int) -> None:
+        """Another code from the menu: another kind of deck to open."""
+        self.use_code(codes.get(self.codes.currentData()))
+
+    def use_code(self, code) -> None:
+        """
+        Work in another code, and say so everywhere the form says which.
+
+        The deck goes, because a deck belongs to the code that reads it and
+        there is nothing to be gained by holding a CP2K deck while the form
+        asks about LAMMPS. Everything that is not the deck stays: the launch
+        script, the files to copy in and the series box are all about the runs
+        rather than about the code, and having them cleared by clicking the
+        menu would be a poor surprise.
+        """
+        if code is self.code:
+            return
+        self.code = code
+
+        self.codes.blockSignals(True)
+        self.codes.setCurrentIndex(max(self.codes.findData(code.key), 0))
+        self.codes.blockSignals(False)
+
+        self.deck = None
         self.source = None
         self.runs = []
         self.edits = {}
-        self.session.message.emit("new deck")
+        self._say_what_the_code_wants()
+        self._refresh_fixes()
+        self._refresh_recipes()
+        # by hand, because the menu usually lands on the same row it was on -
+        # both codes have a 'same' - and the form under it would otherwise
+        # still be the last code's, describing a recipe that is not there
+        self._recipe_changed()
         self._refresh()
 
-    def load(self, path: Path) -> None:
+    def _say_what_the_code_wants(self) -> None:
+        """
+        The parts of the form that are worded by the code, re-worded.
+
+        Placeholders, labels and the fields a continuation needs: a LAMMPS run
+        is carried on from the system the last one wrote rather than from a
+        frame of its trajectory, so the questions about frames are not asked
+        at all rather than asked and ignored.
+        """
+        code = self.code
+        self.vary.setPlaceholderText(code.series_examples)
+        self.variables_label.setText(code.variables_called)
+        self.variables.setToolTip(
+            f"the {code.variables_called}. Double-click one to change it - "
+            f"which is how a {code.called} waiting on a launcher gets filled in"
+        )
+        self.starts.setToolTip(code.start_hint)
+        self.from_file.setToolTip(code.start_file_hint)
+        self.coord_key.setPlaceholderText(code.coord_key())
+
+        frames = code.starts_from == "frame"
+        self.start_label.setText(code.start_label)
+        for widget in (self.frames, self.frame_number, self.geometry_format):
+            widget.setVisible(frames)
+        self.frames_label.setVisible(frames)
+        self.written_as_label.setVisible(frames)
+
+        # a deck that names no system - a GROMACS '.mdp', whose structure
+        # grompp is told about in the launch script - has nowhere for this to
+        # be written, so it is not asked either
+        names_one = bool(code.coord_key())
+        self.coord_key.setVisible(names_one)
+        self.read_by_label.setVisible(names_one)
+
+        self._say_what_is_read()
+        self._count()
+
+    def new_deck(self) -> None:
+        self.deck = self.code.new(
+            project=self.session.project_dir.name or "project")
+        self.source = None
+        self.runs = []
+        self.edits = {}
+        self.session.message.emit(f"new {self.code.label} {self.code.called}")
+        self._refresh()
+
+    def load(self, path: Path, code=None) -> None:
+        """
+        Open a deck, in whichever code's it is.
+
+        The code comes from the file that was clicked rather than from the
+        menu, so that a LAMMPS script clicked while the tab is on CP2K opens
+        as a LAMMPS script. The menu follows.
+        """
+        code = code or codes.for_path(path) or self.code
+        if code is not self.code:
+            self.use_code(code)
+
         try:
-            self.deck = Input.read(path)
+            self.deck = self.code.deck.read(path)
         except (OSError, InputError) as exc:
             QMessageBox.warning(self, "Open", f"{path.name}\n\n{exc}")
             return
@@ -1037,13 +1235,58 @@ class InputsTab(QWidget):
         self.label.setText(str(self.source) if self.source else "new deck")
         self.summary.setText(self.deck.describe())
 
+        self._refresh_variables()
+        self._view_deck()
+
+    def _launcher_changed(self) -> None:
+        """The launcher is in the folder list, and fills the variables in."""
+        self._refresh_files()
+        self._refresh_variables()
+
+    def _refresh_variables(self) -> None:
+        """
+        What the deck sets, and what something else has to set for it.
+
+        A LAMMPS script says 'read_data ${myfile}' and the run script beside it
+        says which file that is, so a variable the deck never sets is shown
+        with the launcher's value where the launcher has one. Without that the
+        list says '?' for four variables that are not open at all - somebody
+        would go looking for the answer in a file this window had already read.
+        """
+        self.variables.clear()
+        if self.deck is None:
+            return
+
         for name, value in self.deck.variables().items():
             self.variables.addItem(QListWidgetItem(f"{name} = {value}"))
-        for name in self.deck.free_variables():
-            self.variables.addItem(
-                QListWidgetItem(f"{name} = ?   (never set in the deck)"))
 
-        self._view_deck()
+        given = self._launcher_values()
+        script = Path(self.script.text().strip()).name
+        for name in self.deck.free_variables():
+            if name in given:
+                said = f"{name} = {given[name]}   (from {script})"
+            else:
+                said = f"{name} = ?   (never set in the {self.code.called})"
+            self.variables.addItem(QListWidgetItem(said))
+
+    def _launcher_values(self) -> dict:
+        """
+        What the launch script on the form fills the deck in with.
+
+        Nothing when there is no launcher, when it cannot be read, or when
+        this code's launchers say nothing to its decks - a CP2K deck names its
+        own files.
+        """
+        script = self.script.text().strip()
+        if not script or self.code.launcher_variables is None:
+            return {}
+        path = Path(script)
+        if not path.is_file():
+            return {}
+        try:
+            return self.code.launcher_values(_read(path))
+        except OSError:
+            return {}
 
     def _refresh_files(self) -> None:
         """
@@ -1126,12 +1369,34 @@ class InputsTab(QWidget):
             return
         name = item.text().split("=", 1)[0].strip()
 
-        current = self.deck.variables().get(name, "")
-        value, ok = _ask(self, f"@SET {name}", "Value:", current)
+        given = self._launcher_values()
+        # what it is now: the deck's own, or the launcher's for one the deck
+        # is waiting on, so that filling one in starts from the value the runs
+        # would have had rather than from nothing
+        current = self.deck.variables().get(name) or given.get(name, "")
+        value, ok = _ask(self, name, "Value:", current)
         if not ok:
             return
+
+        said = len(self.deck.warnings)
         self.deck.set_variable(name, value)
-        self.session.message.emit(f"@SET {name} {value}")
+        # a deck can have something to say about the change - a LAMMPS script
+        # knows a '-var' would beat a variable it did not already have - and
+        # saying it here is the only place somebody would see it. Where the
+        # launcher is on the form, what it passes is known and is said instead
+        # of the general warning: the run would be at that value, not this one.
+        warnings = list(self.deck.warnings[said:])
+        if name in given:
+            script = Path(self.script.text().strip()).name
+            warnings = [
+                f"{script} passes {name} = {given[name]} on the command line, "
+                f"and that beats what the {self.code.called} says.\n\nChange "
+                f"it in {script} as well, or take it off that line, or the "
+                f"runs will all be at {given[name]}."
+            ]
+        for warning in warnings:
+            QMessageBox.information(self, "Variable", warning)
+        self.session.message.emit(f"{name} = {value}")
         self._refresh()
 
     def add_files(self) -> None:
@@ -1143,13 +1408,19 @@ class InputsTab(QWidget):
         for path in paths:
             self.add_file(Path(path))
 
-    def add_file(self, path: Path) -> None:
+    def add_file(self, path: Path, quietly: bool = False) -> None:
         """
         One more file to copy in, from the tree or from a dialog.
 
         A run folder is flat, so two files of the same name are one file. It
         is said here rather than found out afterwards in a run folder holding
         the wrong one of them.
+
+        A file that other files belong to brings them: a GROMACS '.top'
+        '#include's its position restraints, and a run folder holding the
+        topology and not those is a folder grompp stops on - after the queue
+        has been waited for. Which code that is true of is the code's own
+        business; see `Code.extras_of`.
         """
         path = Path(path)
         if path in self.extras:
@@ -1158,16 +1429,25 @@ class InputsTab(QWidget):
         taken = ([str(name) for name in (self.deck.files if self.deck else {})]
                  + [extra.name for extra in self.extras])
         if path.name in taken:
-            QMessageBox.warning(
-                self, "Add",
-                f"{path.name} is already the name of a file in the run folder."
-                f"\n\nA run folder holds one file of each name, and this one "
-                f"would be written over it. Rename it first."
-            )
+            if not quietly:
+                QMessageBox.warning(
+                    self, "Add",
+                    f"{path.name} is already the name of a file in the run "
+                    f"folder.\n\nA run folder holds one file of each name, "
+                    f"and this one would be written over it. Rename it first."
+                )
             return
 
         self.extras.append(path)
-        self.session.message.emit(f"{path.name} will be copied into every run")
+        brought = [more for more in self.code.extras_of(path)
+                   if more not in self.extras]
+        for more in brought:
+            self.add_file(more, quietly=True)
+
+        self.session.message.emit(
+            f"{path.name} will be copied into every run"
+            + (f", and the {len(brought)} file(s) it includes" if brought
+               else ""))
         self._refresh_files()
 
     def drop_file(self) -> None:
@@ -1188,6 +1468,24 @@ class InputsTab(QWidget):
 
     # -------------------------------------------------------------- making
 
+    def _refresh_recipes(self) -> None:
+        """
+        Offer this code's recipes, staying on the one in use when it has it.
+
+        Both codes have a 'same', which is what a series over a template
+        wants, so the tab does not lose its place when the code changes under
+        it. The rest of a code's recipes are its own.
+        """
+        wanted = self.recipe.currentData()
+
+        self.recipe.blockSignals(True)
+        self.recipe.clear()
+        for key in self.code.offered:
+            self.recipe.addItem(self.code.recipes[key].label, key)
+        index = self.recipe.findData(wanted)
+        self.recipe.setCurrentIndex(max(index, 0))
+        self.recipe.blockSignals(False)
+
     def _recipe_changed(self, *_args) -> None:
         """Build the form for whichever recipe is chosen, out of its options."""
         # the form is thrown away and built again, so the pickers that belong
@@ -1207,14 +1505,14 @@ class InputsTab(QWidget):
         self.option_widgets = {}
         self.motion = None          # gone with the form, until one is built
 
-        recipe = derive.RECIPES.get(self.recipe.currentData())
+        recipe = self.code.recipes.get(self.recipe.currentData())
         if recipe is None:
             return
         self.recipe_note.setText(recipe.description)
 
         for name, default in recipe.options.items():
-            if name == "motion":
-                self.options.addRow("motion from", self._motion_field())
+            if name and name == self.code.block_option:
+                self.options.addRow(self.code.block_label, self._motion_field())
                 continue
             if isinstance(default, bool):
                 widget = QCheckBox()
@@ -1229,12 +1527,14 @@ class InputsTab(QWidget):
 
     def _motion_field(self) -> QWidget:
         """
-        Where a run type's &MOTION comes from: a file of your own.
+        Where the block a recipe needs comes from: a file of your own.
 
-        A run type is not only GLOBAL/RUN_TYPE - a GEO_OPT moves by
+        A CP2K run type is not only GLOBAL/RUN_TYPE - a GEO_OPT moves by
         &MOTION/&GEO_OPT and an MD by &MOTION/&MD - so changing it leaves the
         deck needing a section it has not got. Left blank, the section is made
-        empty and CP2K's own defaults apply, which the run's notes say.
+        empty and CP2K's own defaults apply, which the run's notes say. A
+        LAMMPS script asks the same question of the file it `include`s, which
+        is why one field answers both.
 
         What is offered is whatever has been saved; nothing is shipped. A
         block naming an optimiser or a timestep is a choice about the
@@ -1247,16 +1547,17 @@ class InputsTab(QWidget):
         name in `~/.d2d/motion` - so a block set up once is still there the
         next time the window is opened, and 'Remove' is how it stops being.
         """
+        folder = self.code.blocks.folder
         box = QComboBox()
         box.setEditable(True)
         box.setToolTip(
-            "the file the &MOTION comes from: one of your own blocks, or any "
-            "deck that already does this run type - its &MOTION is taken "
-            "across whole.\n\nBlank leaves the section empty, which means "
-            "CP2K's defaults.\n\nWhat is listed is what has been saved, in "
-            f"<project>/{MOTION_FOLDER} and ~/.d2d/{MOTION_FOLDER}."
+            "the file the block comes from: one of your own, or any deck that "
+            "already does this - the part that matters is taken across "
+            "whole.\n\nBlank leaves the deck as it is, which means the code's "
+            "own defaults.\n\nWhat is listed is what has been saved, in "
+            f"<project>/{folder} and ~/.d2d/{folder}."
         )
-        box.lineEdit().setPlaceholderText("empty: CP2K's defaults")
+        box.lineEdit().setPlaceholderText("empty: the code's own defaults")
         self.motion = box
         self._refresh_motion()
 
@@ -1295,7 +1596,7 @@ class InputsTab(QWidget):
         row.addWidget(keep)
         row.addWidget(forget)
 
-        self.option_widgets["motion"] = box
+        self.option_widgets[self.code.block_option] = box
         return field
 
     def _refresh_motion(self, wanted: str | None = None) -> None:
@@ -1312,13 +1613,15 @@ class InputsTab(QWidget):
         if wanted is None:
             wanted = _chosen(box)
 
+        blocks = self.code.blocks
         box.blockSignals(True)
         box.clear()
-        box.addItem("", None)                 # blank: CP2K's own defaults
+        box.addItem("", None)                 # blank: the code's own defaults
         project = self.session.project.path if self.session.project else None
-        for path in motion.offered(project):
-            here = project is not None and path.parent == Path(project) / MOTION_FOLDER
-            box.addItem(motion.name_of(path) + (HERE if here else ""), str(path))
+        for path in blocks.offered(project):
+            here = project is not None and \
+                path.parent == Path(project) / blocks.folder
+            box.addItem(blocks.name_of(path) + (HERE if here else ""), str(path))
         box.blockSignals(False)
 
         index = box.findData(wanted)
@@ -1329,8 +1632,8 @@ class InputsTab(QWidget):
 
     def _choose_motion(self, box: QComboBox) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "The motion block to use", str(self.session.project_dir),
-            "CP2K input (*.inc *.inp *.restart);;All files (*)"
+            self, "The block to use", str(self.session.project_dir),
+            self.code.file_filter
         )
         if path:
             box.setEditText(path)
@@ -1346,34 +1649,36 @@ class InputsTab(QWidget):
         if self.motion is None:                # a recipe with no motion field
             return
 
+        blocks = self.code.blocks
         source = _chosen(self.motion).strip()
         text = None
         if not source:
-            text = motion.block_of(self.deck) if self.deck is not None else ""
+            text = self.code.block_of(self.deck) if self.deck is not None else ""
             if not text:
                 QMessageBox.information(
                     self, "Save",
-                    "There is nothing to save: name a file beside the field, "
-                    "or open a deck that has a &MOTION of its own."
+                    f"There is nothing to save: name a file beside the field, "
+                    f"or open a {self.code.called} with one block of its own "
+                    f"to take."
                 )
                 return
         elif not Path(source).expanduser().is_file():
             QMessageBox.warning(self, "Save", f"{source} is not a file.")
             return
 
-        offer = motion.name_of(source) if source else "motion"
-        name, ok = _ask(self, "Save this motion block", "Call it:", offer)
+        offer = blocks.name_of(source) if source else self.code.block_label
+        name, ok = _ask(self, "Save this block", "Call it:", offer)
         if not ok or not name.strip():
             return
 
         try:
-            path = motion.save(name, source=source or None, text=text)
+            path = blocks.save(name, source=source or None, text=text)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Save", str(exc))
             return
 
         self._refresh_motion(str(path))
-        self.session.message.emit(f"{motion.name_of(path)} saved in {path.parent}")
+        self.session.message.emit(f"{blocks.name_of(path)} saved in {path.parent}")
 
     def remove_motion(self) -> None:
         """Take a saved block away - only ever one of the saved ones."""
@@ -1384,7 +1689,7 @@ class InputsTab(QWidget):
         project = self.session.project.path if self.session.project else None
         if not chosen:
             return
-        if not motion.kept(chosen, project):
+        if not self.code.blocks.kept(chosen, project):
             QMessageBox.information(
                 self, "Remove",
                 f"{chosen}\n\nis not one of the saved blocks - it is a file of "
@@ -1399,7 +1704,7 @@ class InputsTab(QWidget):
             return
 
         try:
-            motion.remove(chosen)
+            self.code.blocks.remove(chosen)
         except OSError as exc:
             QMessageBox.warning(self, "Remove", str(exc))
             return
@@ -1478,6 +1783,8 @@ class InputsTab(QWidget):
 
     def _frames_wanted(self) -> int:
         """How many frames a continuation would start runs from."""
+        if self.code.starts_from != "frame":
+            return 1        # a file, taken whole; there are no frames to count
         if not self.starts.isChecked() or self.frames.currentData() != "average":
             return 1
         said = self.frame_number.text().strip()
@@ -1490,21 +1797,30 @@ class InputsTab(QWidget):
         The files are put in the box as an '@file' axis rather than kept in a
         list of their own, so that what varies is all in one place and can be
         read, edited and pasted somewhere else as text.
+
+        Where the deck says which of them it is running is asked, unless the
+        deck has no such place: a GROMACS '.mdp' names no system, so the file
+        goes in the folder and the launcher's 'grompp -c' picks it up, and
+        asking a question whose only honest answer is 'nowhere' would be worse
+        than not asking.
         """
         paths, _ = QFileDialog.getOpenFileNames(
             self, "The systems to run", str(self.session.project_dir),
-            "Structures (*.pdb *.xyz *.cif *.mol2 *.psf);;All files (*)"
+            "Structures (*.pdb *.xyz *.cif *.mol2 *.psf *.gro *.data);;"
+            "All files (*)"
         )
         if not paths:
             return
 
-        key, ok = _ask(self, "The systems to run",
-                       "Where the deck says which file its system is in:",
-                       self._system_key())
-        if not ok or not key.strip():
-            return
+        key = ""
+        if self.code.coord_key():
+            key, ok = _ask(self, "The systems to run",
+                           "Where the deck says which file its system is in:",
+                           self._system_key())
+            if not ok or not key.strip():
+                return
 
-        line = f"@file {key.strip()} = " + ", ".join(paths)
+        line = _file_axis(key, paths)
         self.varies.setChecked(True)
         text = self.vary.toPlainText().rstrip()
         self.vary.setPlainText(f"{text}\n{line}" if text else line)
@@ -1534,7 +1850,7 @@ class InputsTab(QWidget):
                 + str(path)
             break
         else:
-            lines.append(f"@file {self._system_key()} = {path}")
+            lines.append(_file_axis(self._system_key(), [str(path)]))
 
         self.varies.setChecked(True)
         self.vary.setPlainText("\n".join(lines))
@@ -1547,10 +1863,13 @@ class InputsTab(QWidget):
         variable is the thing to vary; a deck that spells it out has the
         keyword instead.
         """
-        for name in (self.deck.variables() if self.deck else {}):
-            if any(wanted in name.upper() for wanted in SYSTEM_VARIABLES):
+        known = list(self.deck.variables()) + self.deck.free_variables() \
+            if self.deck else []
+        for name in known:
+            if any(wanted in name.upper()
+                   for wanted in self.code.system_variables):
                 return f"${name}"
-        return derive.PATHS["coord_file"]
+        return self.code.coord_key()
 
     def choose_source(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -1561,9 +1880,9 @@ class InputsTab(QWidget):
 
     def choose_source_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "The file the geometry comes out of",
+            self, "The file the system comes out of",
             self.from_run.text().strip() or str(self.session.project_dir),
-            "Structures (*.xyz *.pdb *.ent *.mol2 *.dcd);;All files (*)"
+            self.code.start_filter
         )
         if path:
             self.from_file.setText(path)
@@ -1601,6 +1920,8 @@ class InputsTab(QWidget):
                 together=self.together.isChecked(),
                 copy=[str(path) for path in self.extras],
                 script=self.script.text().strip() or None,
+                fixes=self._fixes_wanted(),
+                **self.code.plans(),
                 **self._starting_from(),
             )
         except (InputError, LookupError, ValueError, OSError, TypeError) as exc:
@@ -1841,7 +2162,8 @@ class InputsTab(QWidget):
         """
         said = f"{name} changed by hand"
         if name in run.deck.files:
-            parsed = Input.from_text(text, name=name, follow_includes=False)
+            parsed = self.code.deck.from_text(text, name=name,
+                                              follow_includes=False)
             run.deck.files[name] = parsed.files[name]
             if said not in run.changes:      # applied twice is still one change
                 run.changes.append(said)
@@ -1955,7 +2277,6 @@ class InputsTab(QWidget):
 
         self.written_into = Path(folder)
         self.written_runs = [run.name for run in self.runs]
-        self.send.setEnabled(True)
 
         # the next step, said where the last one finished: a set of runs is
         # written in order to be run, and the machine it runs on is not this
@@ -1978,21 +2299,19 @@ class InputsTab(QWidget):
 
     def send_runs(self) -> None:
         """
-        Send what was written up to a cluster, and queue it there.
+        Send run folders up to a cluster, and queue them there.
 
-        Only what was written: the folder 'Write runs' landed in and the run
-        names it made. A form that has been changed since then describes runs
-        that are not on the disk, and sending those would be sending
-        something nobody has looked at.
+        What was written by this tab, when it has written something: the
+        folder 'Write runs' landed in and the run names it made, rather than
+        what the form happens to say now - a form changed since then describes
+        runs that are not on the disk.
+
+        And when it has not, a folder asked for. Runs written yesterday are
+        still folders on the disk today, and the send that did not happen -
+        an expired key, a machine that was down, an app that was closed
+        before it got that far - is one this tab can still make without the
+        runs being written again.
         """
-        if self.written_into is None:
-            QMessageBox.information(
-                self, "Send to cluster",
-                "Write the runs first: what is sent is the folders on the "
-                "disk, not the preview."
-            )
-            return
-
         project = self.session.project
         if project is None:
             QMessageBox.information(
@@ -2003,19 +2322,68 @@ class InputsTab(QWidget):
             )
             return
 
+        if self.written_into is not None and self.written_into.is_dir():
+            folder, runs = self.written_into, self.written_runs
+            # what this tab gave those runs as their launcher, which is a
+            # better answer than any remembered one
+            script = (Path(self.script.text().strip()).name
+                      if self.script.text().strip() else "")
+        else:
+            chosen = self._folder_to_send()
+            if chosen is None:
+                return
+            folder, runs = chosen
+            # nothing here knows what a folder written by an earlier session
+            # was launched with, so nothing here says: the dialog offers what
+            # the last send to this project used, and it is asked for there
+            script = ""
+
         dialog = SendDialog(
-            self.session, project, self.written_into, self.written_runs,
-            script=Path(self.script.text().strip()).name
-            if self.script.text().strip() else "",
-            parent=self,
-        )
+            self.session, project, folder, runs, script=script, parent=self)
         dialog.exec_()
         dialog.deleteLater()
+
+    def _folder_to_send(self) -> tuple[Path, list[str]] | None:
+        """
+        A folder of runs asked for, and the run folders in it.
+
+        The folders inside the one that is chosen, by name and nothing more:
+        each is a run, the way 'Write runs' leaves them side by side. A folder
+        with none inside it is a single run and is sent as itself. Nothing is
+        read and nothing is worked out from what is in them - which ones
+        really go up is ticked in the send window, where they are listed.
+        """
+        where = self.session.project_dir
+        chosen = QFileDialog.getExistingDirectory(
+            self, "Which folder of runs goes up", str(where))
+        if not chosen:
+            return None
+
+        folder = Path(chosen)
+        try:
+            runs = sorted(inside.name for inside in folder.iterdir()
+                          if inside.is_dir() and not inside.name.startswith("."))
+        except OSError as exc:
+            QMessageBox.warning(self, "Send to cluster", str(exc))
+            return None
+        return folder, runs
 
 
 def _ask(parent, title: str, label: str, value: str):
     from PyQt5.QtWidgets import QInputDialog
     return QInputDialog.getText(parent, title, label, text=value)
+
+
+def _file_axis(key: str, paths) -> str:
+    """
+    One line of the series box for a set of systems.
+
+    '@file $PDBFILE = a.pdb, b.pdb', or '@file = a.gro, b.gro' for a deck that
+    names no system - which is a file that goes in the run folder and nothing
+    written into the deck at all.
+    """
+    named = f" {key.strip()}" if key.strip() else ""
+    return f"@file{named} = " + ", ".join(str(path) for path in paths)
 
 
 def _item(text: str, what) -> QListWidgetItem:

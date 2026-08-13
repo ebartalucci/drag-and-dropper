@@ -227,14 +227,22 @@ def assign(deck: Input, key: str, value, changes: list, notes: list) -> bool:
     """
     Put a value where a key says, whichever kind of key it is.
 
-    A key beginning with '$' is an @SET variable and anything else is a path,
-    which is the one distinction everything that varies a deck has to make: a
-    deck that keeps its knobs at the top is varied through its variables, and
-    a deck that spells them out is varied through its paths.
+    A key beginning with '$' is a variable - a CP2K @SET, a LAMMPS `variable`
+    - and anything else is a path, which is the one distinction everything
+    that varies a deck has to make: a deck that keeps its knobs at the top is
+    varied through its variables, and a deck that spells them out is varied
+    through its paths.
+
+    Whatever the deck had to say about the change is carried into `notes`. A
+    deck knows things about its own code that this does not - a LAMMPS script
+    knows that a variable it did not already set can be overridden from the
+    command line - and a note is how it says so where somebody will see it.
     """
     if key.startswith("$"):
+        said = len(getattr(deck, "warnings", ()))
         deck.set_variable(key[1:], value)
         changes.append(f"{key} = {value}")
+        notes.extend(deck.warnings[said:])
         return True
     return apply(deck, key, value, changes, notes)
 

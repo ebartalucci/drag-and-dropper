@@ -1666,6 +1666,86 @@ def test_a_file_of_a_run_can_be_read_before_any_of_it_is_written(window):
     assert panel.viewing.text() == "01.temperature300/energy.inp"
 
 
+def fix(panel, key):
+    """The button of one of the open code's fixes, by what it is for."""
+    return next(button for one, button in panel.fix_buttons if one.key == key)
+
+
+def test_the_lines_a_copy_should_not_keep_are_commented_out_when_asked(window):
+    """
+    The two a CP2K run folder made here does not want.
+
+    The launcher seds its template into the deck it runs, and the folder
+    already holds the finished deck; the deck carries a run on off a
+    '.restart' that is nowhere near these folders. Both are wrong in the copy
+    and right where they were written, so both are buttons.
+    """
+    panel = open_deck(window)
+    panel.script.setText(str(DATA / "cp2k" / "energy.bash"))
+    fix(panel, "fill_template").setChecked(True)
+    fix(panel, "ext_restart").setChecked(True)
+    panel.preview()
+
+    run = panel.runs[0]
+    assert "#&EXT_RESTART" in panel._contents_of(run, "energy.inp")
+    assert "\n#fill_template\n" in panel._contents_of(run, "energy.bash")
+    # what was turned off is still there to be read, and turned back on
+    assert "RESTART_FILE_NAME" in panel._contents_of(run, "energy.inp")
+
+
+def test_the_wavefunction_restart_is_not_what_that_button_takes_out(window):
+    panel = open_deck(window)
+    fix(panel, "ext_restart").setChecked(True)
+    panel.preview()
+
+    deck = panel._contents_of(panel.runs[0], "energy.inp")
+    assert "@SET WFN_FILE" in deck
+    assert not deck.startswith("#")
+
+
+def test_a_button_pressed_after_a_preview_shows_itself_in_it(window):
+    panel = open_deck(window)
+    panel.preview()
+
+    assert "#&EXT_RESTART" not in panel._contents_of(panel.runs[0], "energy.inp")
+
+    fix(panel, "ext_restart").setChecked(True)
+
+    assert "#&EXT_RESTART" in panel._contents_of(panel.runs[0], "energy.inp")
+
+    fix(panel, "ext_restart").setChecked(False)
+
+    assert "#&EXT_RESTART" not in panel._contents_of(panel.runs[0], "energy.inp")
+
+
+def test_the_buttons_are_the_open_codes_and_a_code_with_none_shows_none(window):
+    panel = open_deck(window)
+
+    assert [one.key for one, _button in panel.fix_buttons] == \
+        ["fill_template", "ext_restart"]
+    assert not panel.fixes.isHidden()
+    # '&' is Qt's mnemonic marker, and a section named with one has to survive
+    # being put on a button: '&EXT_RESTART', not '_EXT_RESTART' with the E
+    # underlined
+    assert fix(panel, "ext_restart").text() == "Comment out &&EXT_RESTART"
+
+    open_script(window)                        # LAMMPS, which has none
+
+    assert panel.fix_buttons == []
+    assert panel.fixes.isHidden()
+
+
+def test_nothing_is_commented_out_of_the_deck_that_was_opened(window):
+    """As everywhere else here: the file on the disk is left alone."""
+    original = (DATA / "cp2k" / "energy.inp").read_text()
+    panel = open_deck(window)
+    fix(panel, "ext_restart").setChecked(True)
+    panel.preview()
+
+    assert (DATA / "cp2k" / "energy.inp").read_text() == original
+    assert "#&EXT_RESTART" not in panel.deck.text()
+
+
 def test_a_file_clicked_in_the_project_goes_into_the_field_that_asked_for_it(
         window):
     panel = open_deck(window)
@@ -1751,7 +1831,9 @@ def test_a_motion_block_is_kept_under_a_name_and_offered_again(
     """
     from d2d.gui import inputs_tab as module
 
-    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    from d2d.inputs import motion
+
+    monkeypatch.setattr(motion, "HOME", tmp_path / "home")
     monkeypatch.setattr(module, "_ask", lambda *a, **k: ("npt 350 K", True))
 
     panel = open_deck(window)
@@ -1778,7 +1860,9 @@ def test_the_motion_of_the_open_deck_is_what_is_saved_when_nothing_is_named(
     """The run set up by hand, kept as the template it already is."""
     from d2d.gui import inputs_tab as module
 
-    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    from d2d.inputs import motion
+
+    monkeypatch.setattr(motion, "HOME", tmp_path / "home")
     monkeypatch.setattr(module, "_ask", lambda *a, **k: ("as it was", True))
 
     panel = open_deck(window)
@@ -1795,7 +1879,9 @@ def test_a_saved_block_can_be_taken_away_and_a_file_of_your_own_cannot(
         window, tmp_path, monkeypatch):
     from d2d.gui import inputs_tab as module
 
-    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    from d2d.inputs import motion
+
+    monkeypatch.setattr(motion, "HOME", tmp_path / "home")
     monkeypatch.setattr(module, "_ask", lambda *a, **k: ("npt", True))
     monkeypatch.setattr(module.QMessageBox, "question",
                         lambda *a, **k: module.QMessageBox.Yes)
@@ -1835,7 +1921,9 @@ def test_the_motion_blocks_offered_are_the_ones_the_project_keeps(window,
 
     from d2d.gui import inputs_tab as module
 
-    monkeypatch.setattr(module.motion, "HOME", tmp_path / "home")
+    from d2d.inputs import motion
+
+    monkeypatch.setattr(motion, "HOME", tmp_path / "home")
     project = tmp_path / "project"
     (project / "motion").mkdir(parents=True)
     for name in ("energy.inp", "dft-common-params.inc", "motion-md-npt.inc",
@@ -1910,6 +1998,305 @@ def test_the_tree_stays_on_the_project_whatever_folder_is_being_worked_in(
 
     assert window.session.project_dir == folder.parent
     assert "the project folder" in panel.where.text()
+
+
+# --- and the same tab for another code --------------------------------------
+
+LAMMPS_DECK = DATA / "lammps" / "lammps.in"
+
+
+def open_script(window):
+    if not LAMMPS_DECK.is_file():
+        pytest.skip("the reference LAMMPS run is not available")
+    return open_deck(window, LAMMPS_DECK)
+
+
+def test_a_lammps_script_clicked_open_takes_the_tab_with_it(window):
+    """
+    Which code it is, is answered by what was clicked.
+
+    A tab that had to be set to LAMMPS before a 'lammps.in' would open is a
+    tab where the answer to 'why is this greyed out' is asked before it has
+    been.
+    """
+    panel = open_script(window)
+
+    assert panel.code.key == "lammps"
+    assert panel.codes.currentText() == "LAMMPS"
+    assert "lammps.in" in panel.label.text()
+    assert "in.setup" in "".join(listed(panel.files))
+
+
+def test_a_script_says_what_it_holds_and_what_it_is_waiting_on(window):
+    """
+    A LAMMPS script is templated by the '-var's its run script passes.
+
+    So the variables panel is where somebody sees that four of them are still
+    open, which is the same job the @SET panel does for a CP2K deck.
+    """
+    panel = open_script(window)
+    said = listed(panel.variables)
+
+    assert panel.variables_label.text() == "variables"
+    assert "out_freq = 2000" in said
+    assert any(line.startswith("myfile = ?") for line in said)
+    assert "never set in the script" in "".join(said)
+
+
+def test_the_launch_script_on_the_form_fills_those_variables_in(window):
+    """
+    The launcher is the other half of a templated script, and is right there.
+
+    Four variables shown as '?' when the file that answers them is on the form
+    is somebody going to look for an answer this window has already read.
+    """
+    panel = open_script(window)
+    panel.script.setText(str(DATA / "lammps" / "lc5_run_lmp.sh"))
+    said = listed(panel.variables)
+
+    assert "myfile = system_alpha.data   (from lc5_run_lmp.sh)" in said
+    assert any(line.startswith("temp = 100") for line in said)
+    assert "never set in the script" not in "".join(said)
+
+    panel.script.clear()          # and back to waiting when it is taken away
+
+    assert any(line.startswith("myfile = ?") for line in listed(panel.variables))
+
+
+def test_the_form_asks_what_the_code_it_is_on_can_answer(window):
+    """
+    A LAMMPS run is carried on from a whole system, so there is no frame.
+
+    Asking which frame and then ignoring the answer would be worse than not
+    asking, so the rows that do not apply are not there.
+    """
+    panel = open_script(window)
+
+    assert panel.frames.isHidden()
+    assert panel.written_as_label.isHidden()
+    assert panel.start_label.text() == "Carry on from"
+    assert panel.coord_key.placeholderText() == "read_data"
+
+    open_deck(window)                          # back to a CP2K deck
+
+    assert not panel.frames.isHidden()
+    assert panel.start_label.text() == "Frames out of"
+
+
+def test_each_code_offers_its_own_recipes(window):
+    panel = open_script(window)
+
+    assert offered(panel.recipe) == ["Same script", "Use another block"]
+
+    open_deck(window)
+
+    assert offered(panel.recipe) == ["Same deck", "Change the run type"]
+
+
+def test_a_series_over_a_script_makes_the_folders_and_writes_them(
+        window, tmp_path, monkeypatch):
+    """
+    The whole pipeline, on the other code: vary, preview, write.
+
+    Everything between the deck and the folder - the series box, the files
+    that go in every run, the launcher - is the same work whichever code
+    runs, which is the reason there is one tab and not two.
+    """
+    from d2d.gui import inputs_tab as module
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(module.QMessageBox, "information",
+                        lambda *a, **k: None)
+
+    panel = open_script(window)
+    panel.script.setText(str(DATA / "lammps" / "lc5_run_lmp.sh"))
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("$temp = 300, 400")
+    panel.preview()
+
+    assert folders(panel) == ["01.temp300", "02.temp400"]
+    assert "in.setup" in holds(panel)
+    assert "lc5_run_lmp.sh" in holds(panel)
+
+    panel.write_runs()
+    made = tmp_path / "02.temp400"
+
+    assert (made / "lammps.in").is_file()
+    assert "variable temp index 400" in (made / "lammps.in").read_text()
+    # the included files come across untouched, so the run folder stands alone
+    assert (made / "in.setup").read_text() == \
+        (DATA / "lammps" / "in.setup").read_text()
+
+
+def test_a_run_started_from_a_finished_one_takes_the_system_it_wrote(
+        window, tmp_path):
+    """A LAMMPS data file, whole - see `inputs.lammps_continuation`."""
+    panel = open_script(window)
+    finished = tmp_path / "01.equilibrate"
+    finished.mkdir()
+    (finished / "equil_struct.data").write_text("what it wrote\n")
+
+    panel.starts.setChecked(True)
+    panel.from_run.setText(str(finished))
+
+    assert "equil_struct.data" in panel.found.text()
+
+    panel.preview()
+    run = panel.runs[0]
+
+    assert "equil_struct.data" in holds(panel)
+    assert run.deck["read_data"] == "equil_struct.data"
+
+
+def test_changing_the_code_by_hand_leaves_the_runs_alone(window):
+    """
+    The deck goes, because a deck belongs to the code that reads it.
+
+    What is not the deck stays: the launch script and the series box are
+    about the runs rather than about the code, and losing them to a click on
+    a menu would be a poor surprise.
+    """
+    panel = open_deck(window)
+    panel.vary.setPlainText("$X = 1, 2")
+    panel.script.setText("energy.bash")
+
+    panel.codes.setCurrentIndex(offered(panel.codes).index("LAMMPS"))
+
+    assert panel.code.key == "lammps"
+    assert panel.deck is None
+    assert panel.vary.toPlainText() == "$X = 1, 2"
+    assert panel.script.text() == "energy.bash"
+
+
+def test_a_new_deck_is_made_in_whichever_code_the_menu_is_on(window):
+    panel = inputs(window)
+    panel.codes.setCurrentIndex(offered(panel.codes).index("LAMMPS"))
+    panel.new_deck()
+
+    assert panel.deck["units"] == "real"
+    assert "read_data" in panel.text.toPlainText()
+
+
+GROMACS_DECK = DATA / "gromacs" / "md.mdp"
+
+
+def open_mdp(window):
+    if not GROMACS_DECK.is_file():
+        pytest.skip("the reference GROMACS run is not available")
+    return open_deck(window, GROMACS_DECK)
+
+
+def test_an_mdp_clicked_open_takes_the_tab_with_it(window):
+    panel = open_mdp(window)
+
+    assert panel.code.key == "gromacs"
+    assert panel.codes.currentText() == "GROMACS"
+    assert offered(panel.recipe) == ["Same parameters", "Change the integrator"]
+    assert panel.summary.text().startswith("md.mdp: md,")
+
+
+def test_an_mdp_names_no_system_so_the_form_does_not_ask_where(window):
+    """
+    grompp is told what to run on, in the launch script.
+
+    A 'Read by' box on a form for a file that names nothing would be a box
+    whose answer went nowhere, so it is not there.
+    """
+    panel = open_mdp(window)
+
+    assert panel.coord_key.isHidden()
+    assert panel.read_by_label.isHidden()
+    assert panel.frames.isHidden()
+    assert panel.start_label.text() == "Carry on from"
+
+    open_deck(window)                          # back to a CP2K deck
+
+    assert not panel.coord_key.isHidden()
+    assert not panel.frames.isHidden()
+
+
+def test_a_topology_added_brings_the_itps_it_includes(window, tmp_path):
+    """
+    A run folder holding the '.top' and not those is one grompp stops on.
+
+    And it stops on it after the queue has been waited for, which is why the
+    tab does this rather than leaving it to be remembered.
+    """
+    panel = open_mdp(window)
+    (tmp_path / "topol.top").write_text(
+        '#include "amber99sb.ff/forcefield.itp"\n#include "posre.itp"\n')
+    (tmp_path / "posre.itp").write_text("[ position_restraints ]\n")
+
+    panel.add_file(tmp_path / "topol.top")
+    held = "".join(listed(panel.files))
+
+    assert "topol.top" in held
+    assert "posre.itp" in held
+    # GROMACS' own force field lives in its share directory, wherever the run
+    # happens; copying it into the folder would quietly fork it
+    assert "forcefield.itp" not in held
+
+
+def test_a_gromacs_run_is_carried_on_from_the_structure_and_its_checkpoint(
+        window, tmp_path):
+    panel = open_mdp(window)
+    finished = tmp_path / "02.npt"
+    finished.mkdir()
+    (finished / "npt.gro").write_text("what it ended on\n")
+    (finished / "npt.cpt").write_bytes(b"\x00")
+
+    panel.starts.setChecked(True)
+    panel.from_run.setText(str(finished))
+
+    assert "npt.gro + npt.cpt" in panel.found.text()
+
+    panel.preview()
+
+    assert "npt.gro" in holds(panel)
+    assert "npt.cpt" in holds(panel)
+    # nothing is written into the .mdp, so the launcher is named as what picks
+    # them up - which is the whole of what can be said
+    assert any("grompp -c npt.gro" in note for note in panel.runs[0].notes)
+
+
+def test_a_series_over_an_mdp_makes_the_folders_and_writes_them(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(module.QMessageBox, "information",
+                        lambda *a, **k: None)
+
+    panel = open_mdp(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("ref_t = 300, 310")
+    panel.preview()
+
+    assert folders(panel) == ["01.ref_t300", "02.ref_t310"]
+
+    panel.write_runs()
+    made = tmp_path / "02.ref_t310"
+
+    assert (made / "md.mdp").is_file()
+    assert "ref_t" in (made / "md.mdp").read_text()
+    assert panel.runs[1].deck["ref_t"] == "310"
+
+
+def test_every_code_the_library_has_is_on_the_menu(window):
+    """
+    One tab, and the menu is the list of codes rather than a list here.
+
+    Which is the test that a fourth code needs no change to the window: it
+    turns up on the menu because `inputs.codes` has it.
+    """
+    from d2d.inputs import codes as registry
+
+    panel = inputs(window)
+
+    assert offered(panel.codes) == [code.label
+                                    for code in registry.CODES.values()]
 
 
 # --- changing a file of a preview before it is written ----------------------
@@ -2159,19 +2546,99 @@ def written_runs(window, tmp_path, monkeypatch):
     return panel
 
 
-def test_nothing_can_be_sent_before_it_has_been_written(window):
+def asked_to_send(panel, monkeypatch, folder=None):
+    """
+    Press 'Send to cluster…' with the send window replaced by what it was told.
+
+    A folder answers the file dialog when one is given, which is how a batch
+    written by an earlier session is pointed at.
+    """
+    from d2d.gui import inputs_tab as module
+
+    told = {}
+
+    class Dialog:
+        def __init__(self, session, project, where, runs, script="",
+                     parent=None):
+            told.update(folder=Path(where), runs=list(runs), script=script)
+
+        def exec_(self):
+            return None
+
+        def deleteLater(self):
+            return None
+
+    if folder is not None:
+        monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                            lambda *a, **k: str(folder))
+    monkeypatch.setattr(module, "SendDialog", Dialog)
+    panel.send_runs()
+    return told
+
+
+def test_a_folder_can_be_sent_before_anything_has_been_written(window):
     panel = open_deck(window)
 
-    assert not panel.send.isEnabled()
+    assert panel.send.isEnabled()
 
 
 def test_what_was_written_is_what_is_offered_to_be_sent(
         window, tmp_path, monkeypatch):
     panel = written_runs(window, tmp_path, monkeypatch)
+    window.session.use(window.session.projects.add("cp2k run", tmp_path))
 
-    assert panel.send.isEnabled()
     assert panel.written_into == tmp_path
     assert panel.written_runs == ["01.temperature300", "02.temperature400"]
+    told = asked_to_send(panel, monkeypatch)
+    assert told["folder"] == tmp_path
+    assert told["runs"] == ["01.temperature300", "02.temperature400"]
+    assert told["script"] == "energy.bash"
+
+
+def test_runs_written_by_an_earlier_session_are_sent_by_pointing_at_them(
+        window, tmp_path, monkeypatch):
+    """Nothing written here: the folders on the disk are what is offered."""
+    for name in ["02.temperature400", "01.temperature300", ".old"]:
+        (tmp_path / name).mkdir()
+    (tmp_path / "notes.txt").write_text("not a run")
+    panel = open_deck(window)
+    window.session.use(window.session.projects.add("cp2k run", tmp_path))
+
+    told = asked_to_send(panel, monkeypatch, folder=tmp_path)
+
+    assert told["folder"] == tmp_path
+    assert told["runs"] == ["01.temperature300", "02.temperature400"]
+    # what that batch was launched with is not guessed at from here
+    assert told["script"] == ""
+
+
+def test_a_run_folder_of_its_own_is_sent_as_itself(
+        window, tmp_path, monkeypatch):
+    run = tmp_path / "03.temperature500"
+    run.mkdir()
+    (run / "energy.inp").write_text("&GLOBAL\n&END\n")
+    panel = open_deck(window)
+    window.session.use(window.session.projects.add("cp2k run", tmp_path))
+
+    told = asked_to_send(panel, monkeypatch, folder=run)
+
+    assert told["folder"] == run
+    assert told["runs"] == []
+
+
+def test_a_send_asked_for_without_a_project_says_so(
+        window, tmp_path, monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    panel = written_runs(window, tmp_path, monkeypatch)
+    window.session.use(None)
+    said = []
+    monkeypatch.setattr(module.QMessageBox, "information",
+                        lambda _parent, title, text, *a: said.append(title))
+
+    panel.send_runs()
+
+    assert said == ["Send to cluster"]
 
 
 def sending(window, tmp_path, monkeypatch, sent=("energy.inp", "energy.bash"),
