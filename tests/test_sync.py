@@ -11,7 +11,7 @@ import subprocess
 import pytest
 
 from d2d.projects import Projects
-from d2d.sync import Cluster, Rules, SyncError, browse, push, submit
+from d2d.sync import Cluster, Remote, Rules, SyncError, browse, push, submit
 
 
 @pytest.fixture
@@ -301,6 +301,36 @@ def test_a_new_folder_is_made_under_the_one_walked_to(monkeypatch, cluster):
 def test_a_new_folder_cannot_climb_out_of_the_one_it_is_made_in(cluster):
     with pytest.raises(SyncError):
         browse.make(cluster, "/scratch/me/co2rr", "../elsewhere")
+
+
+# --- a folder copied from another -------------------------------------------
+
+def test_a_folder_copied_carries_the_rules_and_not_what_it_has_synced():
+    remote = Remote(cluster="abc123", remote_path="co2rr/prod",
+                    local_path="prod",
+                    rules=Rules(exclude=["*.trr"], max_size="500M"))
+    remote.last_sync = 1_700_000_000_000.0
+    remote.last_result = "41 files, 2.3 GB"
+
+    copy = remote.copy()
+
+    assert (copy.cluster, copy.remote_path, copy.local_path) \
+        == ("abc123", "co2rr/prod", "prod")
+    assert copy.rules.exclude == ["*.trr"] and copy.rules.max_size == "500M"
+    assert copy.id != remote.id
+    assert (copy.last_sync, copy.last_result) == (0.0, "")
+
+
+def test_the_rules_of_a_copy_are_its_own():
+    """Loosened on the copy, the folder it came from still syncs as it did."""
+    remote = Remote(rules=Rules(exclude=["*.trr"], include=["*.log"]))
+    copy = remote.copy()
+
+    copy.rules.exclude.append("*.edr")
+    copy.rules.include.clear()
+
+    assert remote.rules.exclude == ["*.trr"]
+    assert remote.rules.include == ["*.log"]
 
 
 # --- the list of commands ---------------------------------------------------

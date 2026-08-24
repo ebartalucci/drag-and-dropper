@@ -173,6 +173,28 @@ class Remote:
     def label(self) -> str:
         return f"{self.remote_path or '~'} → {self.local_path or '.'}"
 
+    def copy(self) -> "Remote":
+        """
+        The same folder under the same rules, as a second entry to change.
+
+        For the folder that is nearly one already set up: copied, then the
+        one thing that differs is changed, rather than the rules being typed
+        out again. The rules are copied rather than shared, so changing them
+        on one leaves the other as it was, and what the first has already
+        synced is not copied - this one has synced nothing.
+        """
+        return Remote(
+            cluster=self.cluster,
+            remote_path=self.remote_path,
+            local_path=self.local_path,
+            rules=Rules(
+                exclude=list(self.rules.exclude),
+                include=list(self.rules.include),
+                max_size=self.rules.max_size,
+            ),
+            enabled=self.enabled,
+        )
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,

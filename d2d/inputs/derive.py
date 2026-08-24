@@ -167,7 +167,7 @@ class Run:
         if clashing:
             raise InputError(
                 f"{', '.join(clashing)}: attached under the name of a file the "
-                f"deck writes itself, and would be written over it. A run "
+                f"main template writes itself, and would be written over it. A run "
                 f"folder holds one file of each name: rename it, or take it off."
             )
         written = self.deck.write(folder / (filename or self.deck.main))
@@ -637,9 +637,9 @@ def short_name(key: str) -> str:
 
 RECIPES = {
     recipe.key: recipe for recipe in (
-        Recipe("same", "Same deck",
-               "the deck as it is; for when what changes is what is varied "
-               "rather than the run type",
+        Recipe("same", "Same template",
+               "the main template as it is; for when what changes is what "
+               "is varied rather than the run type",
                same, {"name": ""}),
         Recipe("single_point", "Single point",
                "one energy on the geometry a previous run ended at; drops "
@@ -647,7 +647,7 @@ RECIPES = {
                single_point,
                {"restart_from": "", "forces": True, "name": "single-point"}),
         Recipe("geo_opt", "Geometry optimisation",
-               "relax the geometry; keeps the convergence criteria a deck "
+               "relax the geometry; keeps the convergence criteria the template "
                "already has",
                geo_opt,
                {"optimizer": "", "max_iter": None, "motion": "",
@@ -666,8 +666,9 @@ RECIPES = {
                restart, {"restart_from": "", "wavefunction": True,
                          "name": "restart"}),
         Recipe("run_type", "Change the run type",
-               "the same deck, run differently: the &MOTION the new run type "
-               "does not move by comes out, and the one it does goes in",
+               "the same main template, run differently: the &MOTION the new "
+               "run type does not move by comes out, and the one it does "
+               "goes in",
                run_type, {"run_type": "ENERGY", "motion": "", "name": ""}),
         Recipe("series", "Series",
                "the same run several times with something different each "

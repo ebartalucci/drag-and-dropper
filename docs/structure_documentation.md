@@ -615,8 +615,17 @@ What the analyses are:
 
 #### Inputs
 The deck a run is given, and the runs made out of it — the other end of the
-window from Analysis. A deck is opened by clicking it in the project tree, the
-files it includes are followed, and the form under it is `inputs.series.plan`:
+window from Analysis. The deck is called the **main template** everywhere the
+window says it out loud; below the surface, and in the rest of these notes, it
+is still the deck. It is opened by clicking an input file in the project tree,
+which then holds it in bold and marks it *← main template*, and its name is
+said again at the top of the tab. Replacing it — another file clicked, *New
+template*, or a change of code — is asked about first, and the question says
+what goes with it: the runs previewed off it and whatever was typed into them,
+while the launch script, the files added by hand and what varies all stay. The
+first one opened is not asked about, because nothing is being given up yet.
+The files it includes are followed, and the form under it is
+`inputs.series.plan`:
 what the runs are (a recipe), where they start (a run that has finished), what
 is different between them (a series), and what queues them (a launch script).
 Nothing is written until *Write runs*, and what is written is the whole run

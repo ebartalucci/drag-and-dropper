@@ -1,13 +1,20 @@
 """
 Inputs: the deck a run is given, and the runs made out of it.
 
+The deck is called the *main template* everywhere the window says it out
+loud - it is the one file every run made here is a copy of, and 'deck' was a
+word only this code used. Below the surface it is still `deck`, because that
+is what `d2d.inputs` calls it; the naming stops at the widgets.
+
 The other end of the window from Analysis. That reads what a run produced;
 this writes what the next ones are asked to do - open the deck a run used,
 say what should be different about each of them, and write them out.
 
-    open a deck    clicked in Projects, on the left: an .inp, its .inc files
+    the template   clicked in Projects, on the left: an .inp, its .inc files
                    followed - or a 'lammps.in' and the files it includes.
-                   Or 'New deck', for an empty one
+                   Or 'New template', for an empty one. It is bold in the
+                   tree once it is open, said again at the top of the tab,
+                   and replacing it is asked about rather than done
     the folder     what goes in every run beside the deck: the launcher, a
                    topology, a structure - added by hand
     change it      one of its @SET variables
@@ -135,6 +142,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PyQt5.QtCore import QDir, Qt
+from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -172,8 +180,23 @@ from .widgets import FolderChooser
 NOTHING = "(none)"      # the same 'no project' entry the Analysis tab offers
 
 # what the tab says it is holding when it is holding nothing, which is also
-# where a deck is opened from
-NO_DECK = "no deck open — click one in Projects, on the left"
+# where a main template comes from
+NO_TEMPLATE = "no main template yet"
+
+# how one is chosen, said under the name of the one that is open rather than
+# hidden in a tooltip: 'how did this file become the template' was the
+# question this tab was leaving somebody to work out for themselves
+HOW = ("click an input file in Projects, on the left, to open it as the "
+       "main template")
+
+# what goes with the template that is open and what does not - said whenever
+# one is about to be replaced, so that 'yes' is answered knowing what it costs
+GOES = ("The runs previewed off it go, with whatever was typed into them. "
+        "The launch script, the files added here and what varies all stay.")
+KEPT = "The launch script, the files added here and what varies all stay."
+
+# how the open main template is marked in the tree it was clicked in
+MARK = "   ← main template"
 
 # how much of a file the reading panel will show. Past this it is a
 # trajectory or a wavefunction, and printing it would only hang the window.
@@ -217,8 +240,55 @@ def _mono(widget):
     return widget
 
 
+class _Files(QFileSystemModel):
+    """
+    The project's files, with the main template marked among them.
+
+    The template is chosen by clicking a file here, so this is where somebody
+    looks to find out which file that was: it is bold and it says so, in the
+    tree the click happened in, rather than only as a path at the top of the
+    tab that reads like every other line of the tab.
+
+    Nothing else about the model changes - a name is still a name to
+    `filePath`, so a click on a marked file is a click on that file.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.main: Path | None = None
+
+    def show_main(self, path: Path | None) -> None:
+        """
+        Mark this file, and unmark whichever was marked before.
+
+        Absolute, because `filePath` is: a template opened by a path relative
+        to where the window was started is the same file as the one in the
+        tree, and would otherwise be marked nowhere.
+        """
+        path = None if path is None else Path(path).absolute()
+        if path == self.main:
+            return
+        self.main = path
+        # the rows are the same; how two of them look is not
+        self.layoutChanged.emit()
+
+    def _is_main(self, index) -> bool:
+        return (self.main is not None and index.column() == 0
+                and Path(self.filePath(index)) == self.main)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if self._is_main(index):
+            if role == Qt.DisplayRole:
+                return f"{super().data(index, role)}{MARK}"
+            if role == Qt.FontRole:
+                font = super().data(index, role) or QFont()
+                font.setBold(True)
+                return font
+        return super().data(index, role)
+
+
 class InputsTab(QWidget):
-    """Open a deck, change it, make the next runs out of it."""
+    """Open a main template, change it, make the next runs out of it."""
 
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
@@ -272,7 +342,8 @@ class InputsTab(QWidget):
 
     def _head(self) -> QWidget:
         title = QLabel("<h2 style='margin:0'>Inputs</h2>")
-        subtitle = QLabel("the deck a run is given · and the runs made out of it")
+        subtitle = QLabel(
+            "the main template a run is given · and the runs made out of it")
         subtitle.setStyleSheet("color:#8494a1; font-size:11px")
 
         head = QWidget()
@@ -285,13 +356,19 @@ class InputsTab(QWidget):
 
     def _toolbar(self) -> QVBoxLayout:
         """
-        Whose deck is open, what is open, and the one that cannot be clicked.
+        Whose main template is open, which one it is, and how it got chosen.
 
-        A deck is opened by clicking it in Projects, on the left - which is
-        where the decks are - so there is no 'Open…' here to do the same thing
-        through a file dialog. A new deck is the exception: it is not anywhere
-        to be clicked yet, so it is the one thing the code menu has to be set
-        for first.
+        The template is opened by clicking a file in Projects, on the left -
+        which is where the inputs are - so there is no 'Open…' here to do the
+        same thing through a file dialog. A new one is the exception: it is
+        not anywhere to be clicked yet, so it is the one thing the code menu
+        has to be set for first.
+
+        Which file it is is said in the tab's own words rather than as a path
+        in a faint line, and the line under it says how it is chosen whether
+        or not one is open. Both are here because 'which file is every run a
+        copy of' and 'how do I change it' were being answered by clicking
+        around until something changed.
 
         The menu is otherwise something to read rather than something to use.
         Clicking a 'lammps.in' sets it, because what somebody clicked is a
@@ -302,32 +379,40 @@ class InputsTab(QWidget):
             self.codes.addItem(code.label, code.key)
         self.codes.setCurrentIndex(max(self.codes.findData(self.code.key), 0))
         self.codes.setToolTip(
-            "which code's inputs these are. Clicking a deck in Projects sets "
-            "it; choosing it here is for 'New deck', and for what the form "
-            "offers before one is open."
+            "which code's inputs these are. Clicking an input file in "
+            "Projects sets it; choosing it here is for 'New template', and "
+            "for what the form offers before one is open."
         )
         self.codes.currentIndexChanged.connect(self._code_chosen)
 
-        new = QPushButton("New deck")
-        new.setToolTip("an empty one of this code's decks to build on")
-        new.clicked.connect(self.new_deck)
+        new = QPushButton("New template")
+        new.setToolTip(
+            "start from an empty one of this code's inputs instead of from a "
+            "file. It becomes the main template, so it is asked about like "
+            "any other change of one."
+        )
+        new.clicked.connect(self.start_new)
 
-        self.label = _faint(NO_DECK)
+        self.label = QLabel(NO_TEMPLATE)
+        self.label.setTextFormat(Qt.RichText)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Code"))
         row.addWidget(self.codes)
+        row.addSpacing(8)
+        row.addWidget(QLabel("<b>Main template:</b>"))
         row.addWidget(self.label, 1)
         row.addWidget(new)
 
         column = QVBoxLayout()
         column.setSpacing(2)
         column.addLayout(row)
+        column.addWidget(_faint(HOW))
         return column
 
     def _browser(self) -> QGroupBox:
         """
-        The project, and its folders to open a deck out of.
+        The project, and its folders to open a main template out of.
 
         The same picker the Analysis tab puts on its left, off the same
         Session, and rooted at the project itself rather than at whichever
@@ -354,9 +439,9 @@ class InputsTab(QWidget):
         self.folders.chosen.connect(
             lambda folder: self.session.use(self.session.project, folder))
 
-        self.model = QFileSystemModel()
+        self.model = _Files()
         self.model.setFilter(QDir.AllDirs | QDir.Files | QDir.NoDotAndDotDot)
-        # every code's decks, not only the one the menu is on: a deck is
+        # every code's inputs, not only the one the menu is on: a template is
         # opened by clicking it, and a file that had to be found before it
         # could be clicked would be a file nobody found
         self.model.setNameFilters(codes.patterns())
@@ -369,8 +454,9 @@ class InputsTab(QWidget):
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumHeight(140)
         self.tree.setToolTip(
-            "the project's folders; click a deck to open it, any other file "
-            "to read it below"
+            "the project's folders; click an input file to make it the main "
+            "template - the one in bold - and any other file to read it "
+            "below.\n\nReplacing the main template is asked about first."
         )
         self.tree.clicked.connect(self._on_tree_clicked)
         # a double click means the same thing: a file being reached for is
@@ -404,7 +490,7 @@ class InputsTab(QWidget):
         return box
 
     def _left(self) -> QWidget:
-        """Where the decks are, above what the open one says."""
+        """Where the inputs are, above what the open template says."""
         column = QSplitter(Qt.Vertical)
         column.addWidget(self._browser())
         column.addWidget(self._deck_panel())
@@ -416,15 +502,17 @@ class InputsTab(QWidget):
         return column
 
     def _deck_panel(self) -> QWidget:
-        """What the deck says, what goes with it, and its variables."""
-        self.summary = _faint("Open a deck to see what it holds.")
+        """What the main template says, what goes with it, its variables."""
+        self.summary = _faint(
+            "no main template yet - click an input file in Projects, above, "
+            "to see what it holds.")
 
         self.files = QListWidget()
         self.files.setMinimumHeight(120)
         self.files.setToolTip(
-            "everything a run folder will hold: the deck, the files it "
-            "includes, the launcher, and whatever is added here. Click one to "
-            "read it."
+            "everything a run folder will hold: the main template, the files "
+            "it includes, the launcher, and whatever is added here. Click one "
+            "to read it."
         )
         self.files.currentItemChanged.connect(
             lambda item, _previous: self._show_file(item))
@@ -439,8 +527,8 @@ class InputsTab(QWidget):
                             sticky=True)
         drop = QPushButton("Remove")
         drop.setToolTip(
-            "take the file chosen above back off; the deck and what it "
-            "includes stay, because they are the deck"
+            "take the file chosen above back off; the main template and what "
+            "it includes stay, because they are the template"
         )
         drop.clicked.connect(self.drop_file)
 
@@ -457,13 +545,13 @@ class InputsTab(QWidget):
         self.variables_label = QLabel(self.code.variables_called)
         self.variables.setToolTip(
             f"the {self.code.variables_called}. Double-click one to change it "
-            f"- which is how a deck waiting on a launcher gets filled in"
+            f"- which is how a template waiting on a launcher gets filled in"
         )
 
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(QLabel("<b>The deck</b>"))
+        layout.addWidget(QLabel("<b>The main template</b>"))
         layout.addWidget(self.summary)
         layout.addWidget(QLabel("What goes in every run folder"))
         layout.addWidget(self.files, 1)
@@ -655,7 +743,7 @@ class InputsTab(QWidget):
         structures = QPushButton("Structures…")
         structures.setToolTip(
             "vary the system itself: the files are copied into the run "
-            "folders and each deck is pointed at its own"
+            "folders and each run's template is pointed at its own"
         )
         structures.clicked.connect(self.choose_structures)
         pick = self._picker(self._add_structure,
@@ -756,9 +844,9 @@ class InputsTab(QWidget):
         self.coord_key = QLineEdit()
         self.coord_key.setPlaceholderText(self.code.coord_key())
         self.coord_key.setToolTip(
-            "where the deck says which file its system is in. A deck that "
-            "reaches it through a variable takes '$PDBFILE' - or, in a LAMMPS "
-            "script, '$myfile' - instead."
+            "where the main template says which file its system is in. A "
+            "template that reaches it through a variable takes '$PDBFILE' - "
+            "or, in a LAMMPS script, '$myfile' - instead."
         )
 
         # kept, because which of these rows the form asks depends on the code:
@@ -903,7 +991,8 @@ class InputsTab(QWidget):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(QLabel("<b>The deck</b>, or whatever else was clicked"))
+        layout.addWidget(
+            QLabel("<b>The main template</b>, or whatever else was clicked"))
         layout.addWidget(self.viewing)
         layout.addWidget(self.text, 1)
         layout.addLayout(buttons)
@@ -1069,12 +1158,18 @@ class InputsTab(QWidget):
 
         A field waiting on one wins, because it was armed on purpose - and a
         field waiting on a folder is why a folder is not only a folder here.
-        Then a deck is one to open, and anything else is a file to read.
+        Then an input file is one to open as the main template, and anything
+        else is a file to read.
 
         With nothing armed a folder is a folder to open: expanding one is
         looking, not choosing, and it would be a poor tab that moved the
         window's folder - and with it the Analysis tab - every time somebody
-        went looking for a deck.
+        went looking for an input.
+
+        Opening the first template is done on the click. Replacing one is
+        asked about, because the same click that chooses a template is the
+        click somebody makes while reading around the project, and a template
+        swapped by accident takes the preview with it.
         """
         path = Path(self.model.filePath(index))
 
@@ -1085,7 +1180,8 @@ class InputsTab(QWidget):
             return
         code = codes.for_path(path)
         if code is not None:
-            self.load(path, code)
+            if self._may_replace(path):
+                self.load(path, code)
             return
         self._view_path(path)
 
@@ -1111,16 +1207,32 @@ class InputsTab(QWidget):
     # ---------------------------------------------------------------- codes
 
     def _code_chosen(self, _index: int) -> None:
-        """Another code from the menu: another kind of deck to open."""
-        self.use_code(codes.get(self.codes.currentData()))
+        """
+        Another code from the menu: another kind of template to open.
+
+        The menu closes whatever is open, so it is one of the ways a main
+        template is lost by accident and is asked about like the others. Said
+        no to, the menu goes back to the code of the template that is still
+        open rather than sitting on a code the tab is not in.
+        """
+        code = codes.get(self.codes.currentData())
+        if code is self.code:
+            return
+        if not self._may_replace(None, code=code):
+            self.codes.blockSignals(True)
+            self.codes.setCurrentIndex(
+                max(self.codes.findData(self.code.key), 0))
+            self.codes.blockSignals(False)
+            return
+        self.use_code(code)
 
     def use_code(self, code) -> None:
         """
         Work in another code, and say so everywhere the form says which.
 
-        The deck goes, because a deck belongs to the code that reads it and
+        The template goes, because it belongs to the code that reads it and
         there is nothing to be gained by holding a CP2K deck while the form
-        asks about LAMMPS. Everything that is not the deck stays: the launch
+        asks about LAMMPS. Everything that is not the template stays: the launch
         script, the files to copy in and the series box are all about the runs
         rather than about the code, and having them cleared by clicking the
         menu would be a poor surprise.
@@ -1183,6 +1295,91 @@ class InputsTab(QWidget):
         self._say_what_is_read()
         self._count()
 
+    # ------------------------------------------ choosing the main template
+
+    def _what_is_open(self) -> str:
+        """The main template, as it is named back to somebody being asked."""
+        return f"{self.source.name}, in {self._under()}" if self.source else \
+            f"a new {self.code.label} one, not saved anywhere yet"
+
+    def _said(self) -> str:
+        """
+        The open template at the top of the tab: its name, then where it is.
+
+        The name is what somebody is looking for and the folder is what tells
+        two files of the same name apart, so both are there and only one of
+        them is loud. The folder is said from the project down, because the
+        whole path would make this row as wide as the path is long; the whole
+        path is the tooltip.
+        """
+        if self.source is None:
+            return ("<b>a new one</b> <span style='color:#8494a1'>· "
+                    "not saved anywhere yet</span>")
+        return (f"<b>{self.source.name}</b> "
+                f"<span style='color:#8494a1'>· in {self._under()}</span>")
+
+    def _under(self) -> str:
+        """The folder the open template is in, as shortly as it can be said."""
+        folder = self.source.parent
+        root = self._root()
+        if root is not None:
+            try:
+                inside = folder.relative_to(root)
+            except ValueError:
+                pass
+            else:
+                return root.name if str(inside) == "." \
+                    else f"{root.name}/{inside}"
+        return f"…/{folder.name}" if folder.parent.name else str(folder)
+
+    def _may_replace(self, coming: Path | None, code=None) -> bool:
+        """
+        Ask before the main template that is open is replaced by another.
+
+        The first one is taken without a question - there is nothing to throw
+        away yet - and every one after it is asked about, because the click
+        that chooses a template is the same click that reads a file, and the
+        menu that says which code is a menu somebody reads. What goes with the
+        old template is said in the question rather than found out afterwards.
+
+        `coming` is the file about to be opened; None is for 'New template'
+        and for `code`, a change of code, which closes the template because it
+        belongs to the code that read it.
+        """
+        if self.deck is None:
+            return True
+
+        if coming is not None and coming == self.source:
+            # the same file again. Nothing is lost while there is no preview,
+            # so it is read again and nothing is asked
+            if not self.runs and not self.edits:
+                return True
+            asked = (f"{coming.name} is already the main template.\n\n"
+                     f"Read it again from the disk?")
+        elif code is not None:
+            asked = (f"The main template is {self._what_is_open()}, which is "
+                     f"a {self.code.label} input.\n\nWorking in {code.label} "
+                     f"closes it. Change the code?")
+        elif coming is None:
+            asked = (f"The main template is {self._what_is_open()}.\n\n"
+                     f"Start an empty {self.code.label} one instead?")
+        else:
+            asked = (f"The main template is {self._what_is_open()}.\n\n"
+                     f"Make {coming.name} the main template instead?")
+
+        # what it costs is worth saying only where there is something to lose;
+        # with no preview made yet, what stays is the whole of the answer
+        goes = GOES if (self.runs or self.edits) else KEPT
+        answer = QMessageBox.question(
+            self, "Main template", f"{asked}\n\n{goes}",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        return answer == QMessageBox.Yes
+
+    def start_new(self) -> None:
+        """'New template', asked about when it would replace one."""
+        if self._may_replace(None):
+            self.new_deck()
+
     def new_deck(self) -> None:
         self.deck = self.code.new(
             project=self.session.project_dir.name or "project")
@@ -1194,11 +1391,15 @@ class InputsTab(QWidget):
 
     def load(self, path: Path, code=None) -> None:
         """
-        Open a deck, in whichever code's it is.
+        Open a file as the main template, in whichever code's it is.
 
         The code comes from the file that was clicked rather than from the
         menu, so that a LAMMPS script clicked while the tab is on CP2K opens
         as a LAMMPS script. The menu follows.
+
+        Whether one may replace another is `_may_replace`, asked where the
+        click is: this opens what it is given, so that opening a template for
+        somebody - a test, a window being set up - is not a question.
         """
         code = code or codes.for_path(path) or self.code
         if code is not self.code:
@@ -1228,12 +1429,18 @@ class InputsTab(QWidget):
         self.write.setEnabled(False)
         self._drop_clashing_extras()
         self._refresh_files()
+        # and the file the tree marks is the file that is open, wherever the
+        # tab was last told to open one from
+        self.model.show_main(self.source)
 
         if self.deck is None:
-            self.label.setText(NO_DECK)
+            self.label.setText(NO_TEMPLATE)
+            self.label.setToolTip(HOW)
             return
 
-        self.label.setText(str(self.source) if self.source else "new deck")
+        self.label.setText(self._said())
+        self.label.setToolTip(str(self.source) if self.source
+                              else "not saved anywhere yet")
         self.summary.setText(self.deck.describe())
 
         self._refresh_variables()
@@ -1301,7 +1508,7 @@ class InputsTab(QWidget):
         self.files.clear()
 
         if self.deck is not None:
-            self.files.addItem(_item(f"{self.deck.main}   (the deck)",
+            self.files.addItem(_item(f"{self.deck.main}   (the main template)",
                                      ("deck", self.deck.main)))
             for name in sorted(n for n in self.deck.files if n != self.deck.main):
                 self.files.addItem(_item(f"{name}   (included)",
@@ -1334,8 +1541,9 @@ class InputsTab(QWidget):
 
     def _view_deck(self) -> None:
         if self.deck is not None:
-            self._view_text(str(self.source) if self.source else "new deck",
-                            self.deck.text())
+            self._view_text(
+                str(self.source) if self.source else "a new main template",
+                self.deck.text())
 
     def _view_text(self, what: str, text: str, editing=None) -> None:
         """
@@ -1500,7 +1708,8 @@ class InputsTab(QWidget):
             self._refresh_files()
         else:
             self.session.message.emit(
-                f"{name} is part of the deck; it goes where the deck goes")
+                f"{name} is part of the main template; it goes where the "
+                f"template goes")
 
     # -------------------------------------------------------------- making
 
@@ -1587,9 +1796,9 @@ class InputsTab(QWidget):
         box = QComboBox()
         box.setEditable(True)
         box.setToolTip(
-            "the file the block comes from: one of your own, or any deck that "
-            "already does this - the part that matters is taken across "
-            "whole.\n\nBlank leaves the deck as it is, which means the code's "
+            "the file the block comes from: one of your own, or any input "
+            "that already does this - the part that matters is taken across "
+            "whole.\n\nBlank leaves the main template as it is, which means the code's "
             "own defaults.\n\nWhat is listed is what has been saved, in "
             f"<project>/{folder} and ~/.d2d/{folder}."
         )
@@ -1610,16 +1819,16 @@ class InputsTab(QWidget):
             "keep this block under a name, so it is offered here again the "
             "next time the window is opened.\n\nWhat is saved is the file "
             "named beside it - or, with nothing named, the &MOTION of the "
-            "deck that is open, which is how the run set up by hand becomes a "
-            "template."
+            "main template, which is how the run set up by hand becomes a "
+            "block to reach for again."
         )
         keep.clicked.connect(self.save_motion)
 
         forget = QPushButton("Remove")
         forget.setToolTip(
-            "take the saved block chosen here away. Only a saved one: a deck "
-            "of your own that was pointed at is somebody's run, and is left "
-            "where it is."
+            "take the saved block chosen here away. Only a saved one: an "
+            "input of your own that was pointed at is somebody's run, and is "
+            "left where it is."
         )
         forget.clicked.connect(self.remove_motion)
 
@@ -1851,7 +2060,8 @@ class InputsTab(QWidget):
         key = ""
         if self.code.coord_key():
             key, ok = _ask(self, "The systems to run",
-                           "Where the deck says which file its system is in:",
+                           "Where the main template says which file its "
+                           "system is in:",
                            self._system_key())
             if not ok or not key.strip():
                 return
@@ -1941,7 +2151,10 @@ class InputsTab(QWidget):
         once they are made.
         """
         if self.deck is None:
-            QMessageBox.information(self, "Preview", "Open a deck first.")
+            QMessageBox.information(
+                self, "Preview",
+                "No main template yet: click an input file in Projects, on "
+                "the left, to open one.")
             return
 
         self._commit()          # what is in the panel belongs to the old runs
@@ -2013,9 +2226,9 @@ class InputsTab(QWidget):
     def _note_of(self, run, name: str) -> str:
         """What one file of a run folder is, for a hover over it."""
         if name == run.deck.main:
-            return "the deck"
+            return "the main template, as this run has it"
         if name in run.deck.files:
-            return "included by the deck"
+            return "included by the main template"
         for attachment in run.attachments:
             if attachment.name == name:
                 return attachment.note or "copied in"

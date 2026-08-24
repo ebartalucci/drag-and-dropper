@@ -1453,6 +1453,38 @@ def open_deck(window, path=DATA / "cp2k" / "energy.inp"):
     return panel
 
 
+def answering(monkeypatch, answer):
+    """
+    Answer the question asked before a main template is replaced.
+
+    It is a modal box, so a test that does not answer it is a test that
+    hangs. What it was asked is kept, because what the question says is half
+    of why it is asked at all.
+    """
+    from d2d.gui import inputs_tab as module
+
+    asked = []
+    monkeypatch.setattr(module.QMessageBox, "question",
+                        lambda *a, **k: (asked.append(a[2]), answer)[1])
+    return asked
+
+
+def said_yes(monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    return answering(monkeypatch, module.QMessageBox.Yes)
+
+
+def said_no(monkeypatch):
+    from d2d.gui import inputs_tab as module
+
+    return answering(monkeypatch, module.QMessageBox.Cancel)
+
+
+def clicked(panel, path):
+    panel._on_tree_clicked(panel.model.index(str(path)))
+
+
 def folders(panel):
     """The run folders the preview offers, as they are read off the tree."""
     return [panel.made.topLevelItem(i).text(0).rstrip("/")
@@ -1477,6 +1509,137 @@ def test_a_deck_opened_says_what_it_holds(window):
     assert any("dft-common-params.inc" in name for name in listed(panel.files))
     assert any(name.startswith("PW_CUTOFF")
                for name in listed(panel.variables))
+
+
+# --- which file is the main template ---------------------------------------
+
+
+def test_the_first_input_clicked_becomes_the_main_template_unasked(
+        window, monkeypatch):
+    """Nothing is open, so nothing is being thrown away, so nothing is asked."""
+    asked = said_no(monkeypatch)
+    panel = inputs(window)
+
+    clicked(panel, DATA / "cp2k" / "energy.inp")
+
+    assert asked == []
+    assert "energy.inp" in panel.label.text()
+
+
+def test_another_input_clicked_is_asked_about_before_it_replaces_the_template(
+        window, monkeypatch):
+    """
+    The click that chooses a template is the click that reads a file.
+
+    Somebody looking through the project's inputs should not lose the one
+    every run is being made out of by reading one of them, so the second one
+    is a question - and the question says which file is being given up.
+    """
+    panel = open_deck(window)
+    asked = said_no(monkeypatch)
+
+    clicked(panel, DATA / "cp2k" / "energy_run.inp")
+
+    assert len(asked) == 1
+    assert "energy.inp" in asked[0], "which one is open is said"
+    assert "energy_run.inp" in asked[0], "and which one would replace it"
+    assert "energy.inp" in panel.label.text()
+    assert panel.source == DATA / "cp2k" / "energy.inp"
+
+
+def test_the_template_is_replaced_once_the_question_is_answered(
+        window, monkeypatch):
+    panel = open_deck(window)
+    said_yes(monkeypatch)
+
+    clicked(panel, DATA / "cp2k" / "energy_run.inp")
+
+    assert panel.source == DATA / "cp2k" / "energy_run.inp"
+    assert "energy_run.inp" in panel.label.text()
+
+
+def test_a_preview_is_what_the_question_is_protecting(window, monkeypatch):
+    """The runs made off the template go with it, so they are what is said."""
+    panel = open_deck(window)
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("$PW_CUTOFF = 400, 600")
+    panel.preview()
+    asked = said_no(monkeypatch)
+
+    clicked(panel, DATA / "cp2k" / "energy_run.inp")
+
+    assert "previewed" in asked[0]
+    assert folders(panel), "and the preview is still there"
+
+
+def test_the_template_clicked_again_is_not_a_question_when_nothing_is_made(
+        window, monkeypatch):
+    """
+    The same file again is the same file: it is read again and nothing said.
+
+    With a preview to lose it is asked about like any other replacement,
+    because reading it again throws that preview away just the same.
+    """
+    panel = open_deck(window)
+    asked = said_no(monkeypatch)
+
+    clicked(panel, DATA / "cp2k" / "energy.inp")
+
+    assert asked == []
+    assert panel.source == DATA / "cp2k" / "energy.inp"
+
+    panel.varies.setChecked(True)
+    panel.vary.setPlainText("$PW_CUTOFF = 400, 600")
+    panel.preview()
+    clicked(panel, DATA / "cp2k" / "energy.inp")
+
+    assert len(asked) == 1
+    assert "already the main template" in asked[0]
+
+
+def test_a_new_template_over_an_open_one_is_asked_about(window, monkeypatch):
+    panel = open_deck(window)
+    asked = said_no(monkeypatch)
+
+    panel.start_new()
+
+    assert len(asked) == 1
+    assert panel.source == DATA / "cp2k" / "energy.inp"
+
+
+def test_changing_the_code_is_asked_about_because_it_closes_the_template(
+        window, monkeypatch):
+    """Said no to, the menu goes back to the code that is still open."""
+    panel = open_deck(window)
+    asked = said_no(monkeypatch)
+
+    panel.codes.setCurrentIndex(offered(panel.codes).index("LAMMPS"))
+
+    assert len(asked) == 1
+    assert panel.code.key == "cp2k"
+    assert panel.codes.currentText() == "CP2K"
+    assert panel.source == DATA / "cp2k" / "energy.inp"
+
+
+def test_the_open_template_is_marked_in_the_tree_it_was_clicked_in(window):
+    """
+    'Which file is the main template' is answered where the file is.
+
+    The name at the top of the tab says it too, but the tree is where the
+    choosing happens, so it is where the choice is shown.
+    """
+    from PyQt5.QtCore import Qt
+
+    panel = open_deck(window)
+    index = panel.model.index(str(DATA / "cp2k" / "energy.inp"))
+
+    assert panel.model.data(index).startswith("energy.inp")
+    assert "main template" in panel.model.data(index)
+    assert panel.model.data(index, Qt.FontRole).bold()
+
+    other = panel.model.index(str(DATA / "cp2k" / "energy_run.inp"))
+
+    assert "main template" not in panel.model.data(other)
 
 
 def test_a_series_is_counted_before_it_is_made(window):
@@ -1935,7 +2098,7 @@ def test_a_motion_block_is_kept_under_a_name_and_offered_again(
     assert panel._options()["motion"] == str(kept)
 
     # and the same list is what the next window is built with
-    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Same deck"))
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Same template"))
     panel.recipe.setCurrentIndex(offered(panel.recipe).index("Change the run type"))
 
     assert offered(panel.option_widgets["motion"]) == ["", "npt-350-K"]
@@ -2053,7 +2216,7 @@ def test_changing_recipe_does_not_leave_a_dead_picker_behind(window):
 
     assert panel._take is not None
 
-    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Same deck"))
+    panel.recipe.setCurrentIndex(offered(panel.recipe).index("Same template"))
 
     assert panel._take is None
     assert motion_picker not in panel._pickers
@@ -2176,7 +2339,7 @@ def test_each_code_offers_its_own_recipes(window):
 
     open_deck(window)
 
-    assert offered(panel.recipe) == ["Same deck", "Change the run type"]
+    assert offered(panel.recipe) == ["Same template", "Change the run type"]
 
 
 def test_a_series_over_a_script_makes_the_folders_and_writes_them(
@@ -2235,17 +2398,18 @@ def test_a_run_started_from_a_finished_one_takes_the_system_it_wrote(
     assert run.deck["read_data"] == "equil_struct.data"
 
 
-def test_changing_the_code_by_hand_leaves_the_runs_alone(window):
+def test_changing_the_code_by_hand_leaves_the_runs_alone(window, monkeypatch):
     """
-    The deck goes, because a deck belongs to the code that reads it.
+    The main template goes, because it belongs to the code that reads it.
 
-    What is not the deck stays: the launch script and the series box are
+    What is not the template stays: the launch script and the series box are
     about the runs rather than about the code, and losing them to a click on
     a menu would be a poor surprise.
     """
     panel = open_deck(window)
     panel.vary.setPlainText("$X = 1, 2")
     panel.script.setText("energy.bash")
+    said_yes(monkeypatch)
 
     panel.codes.setCurrentIndex(offered(panel.codes).index("LAMMPS"))
 
@@ -3159,6 +3323,44 @@ def test_a_send_takes_the_folder_that_was_browsed_to(
     assert dialog.remote_path.text() == "co2rr/2026"
 
 
+def test_the_cluster_browser_starts_from_the_same_places_a_file_dialog_does(
+        window, monkeypatch):
+    """Down the left, as the local browse has them: the root, home, the top."""
+    dialog = browsing(window, monkeypatch, start="co2rr")
+
+    assert [dialog.places.item(index).text()
+            for index in range(dialog.places.count())] \
+        == ["Daint", "login folder", "the machine", "co2rr"]
+
+    dialog.places.itemClicked.emit(dialog.places.item(0))    # the cluster's root
+    settled(dialog)
+
+    assert dialog.tree.topLevelItem(0).text(0) == "/scratch/me"
+    # and what is walked to from there is still written under the root
+    dialog.tree.setCurrentItem(row(dialog.tree.topLevelItem(0), "co2rr"))
+    dialog._choose()
+    assert dialog.chosen == "co2rr"
+
+
+def test_what_choose_hands_back_stands_in_a_box_and_can_be_typed_over(
+        window, monkeypatch):
+    """The file dialog's file name box, over a machine that is not this one."""
+    dialog = browsing(window, monkeypatch, start="co2rr")
+    co2rr = dialog.tree.topLevelItem(0)
+
+    dialog.tree.setCurrentItem(row(co2rr, "prod"))
+    assert dialog.gives.text() == "co2rr/prod"
+    assert dialog.choose.isEnabled()
+
+    dialog.gives.clear()
+    assert not dialog.choose.isEnabled(), "an empty box chooses nothing"
+
+    dialog.gives.setText("co2rr/nvt")
+    dialog._choose()
+
+    assert dialog.chosen == "co2rr/nvt"
+
+
 def test_a_sync_folder_takes_the_folder_that_was_browsed_to(
         window, tmp_path, monkeypatch):
     from d2d.gui import browse_dialog as module
@@ -3176,6 +3378,91 @@ def test_a_sync_folder_takes_the_folder_that_was_browsed_to(
     dialog._browse_there()
 
     assert dialog.remote_path.text() == "co2rr/prod"
+
+
+def test_the_local_browse_opens_where_the_box_already_points(
+        window, tmp_path, monkeypatch):
+    """And at the project when the box is empty, as it always did."""
+    from d2d.gui import sync_dialog as module
+    from d2d.sync import Remote
+
+    projects = window.session.projects
+    projects.add_cluster("Daint", "daint")
+    project = projects.add("co2rr", tmp_path)
+    (tmp_path / "prod").mkdir()
+    dialog = module.RemoteDialog(
+        projects, project, Remote(cluster=projects.clusters[0].id))
+
+    opened = []
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory",
+                        lambda *args: opened.append(args[2]) or "")
+
+    dialog._browse()                                # nothing typed yet
+    dialog.local_path.setText("prod")               # read against the project
+    dialog._browse()
+    dialog.local_path.setText("prod/not-made-yet")  # the nearest folder there
+    dialog._browse()
+    dialog.local_path.setText(str(tmp_path))        # an absolute one, as it is
+    dialog._browse()
+
+    assert opened == [str(tmp_path), str(tmp_path / "prod"),
+                      str(tmp_path / "prod"), str(tmp_path)]
+    dialog.deleteLater()
+
+
+def test_a_cluster_folder_is_copied_with_its_rules_and_then_changed(
+        window, tmp_path, monkeypatch):
+    """The folder beside one already set up: copied, then what differs typed."""
+    from d2d.gui import sync_dialog as module
+    from d2d.sync import Remote, Rules
+
+    projects = window.session.projects
+    projects.add_cluster("Daint", "daint")
+    project = projects.add("co2rr", tmp_path)
+    project.remotes.append(Remote(
+        cluster=projects.clusters[0].id, remote_path="co2rr/prod",
+        local_path="prod", rules=Rules(exclude=["*.trr"], max_size="500M")))
+    dialog = module.SyncDialog(window.session, project)
+
+    def change(self):
+        assert self.copied, "the window should say it is a copy"
+        assert self.exclude.text() == "*.trr", "the rules come with it"
+        self.remote_path.setText("co2rr/nvt")
+        self.local_path.setText("nvt")
+        self._save()
+        return 1
+
+    monkeypatch.setattr(module.RemoteDialog, "exec_", change)
+    dialog._copy_folder(project.remotes[0])
+
+    first, copy = project.remotes                   # and it sits beside its source
+    assert (copy.remote_path, copy.local_path) == ("co2rr/nvt", "nvt")
+    assert copy.rules.exclude == ["*.trr"] and copy.rules.max_size == "500M"
+    assert copy.cluster == first.cluster and copy.id != first.id
+    assert first.remote_path == "co2rr/prod", "the one copied is left alone"
+
+    again = Projects(projects.registry).projects[0]
+    assert [remote.remote_path for remote in again.remotes] \
+        == ["co2rr/prod", "co2rr/nvt"]
+    dialog.deleteLater()
+
+
+def test_a_copy_that_is_cancelled_adds_nothing(window, tmp_path, monkeypatch):
+    from d2d.gui import sync_dialog as module
+    from d2d.sync import Remote
+
+    projects = window.session.projects
+    projects.add_cluster("Daint", "daint")
+    project = projects.add("co2rr", tmp_path)
+    project.remotes.append(Remote(cluster=projects.clusters[0].id,
+                                  remote_path="co2rr/prod"))
+    dialog = module.SyncDialog(window.session, project)
+
+    monkeypatch.setattr(module.RemoteDialog, "exec_", lambda self: 0)
+    dialog._copy_folder(project.remotes[0])
+
+    assert len(project.remotes) == 1
+    dialog.deleteLater()
 
 
 def test_enter_in_the_address_goes_there_rather_than_closing_the_window(

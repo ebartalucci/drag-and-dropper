@@ -17,6 +17,7 @@ answer leaves the deck usable.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
@@ -50,6 +51,13 @@ _SIZE = Qt.UserRole + 1
 def _faint(text: str) -> QLabel:
     label = QLabel(text)
     label.setStyleSheet("color:#8494a1; font-size:11px")
+    return label
+
+
+def _wrapped(text: str) -> QLabel:
+    """A faint line long enough to need the width the window has."""
+    label = _faint(text)
+    label.setWordWrap(True)
     return label
 
 
@@ -233,14 +241,24 @@ class ClustersDialog(QDialog):
 # --- one folder -----------------------------------------------------------
 
 class RemoteDialog(QDialog):
-    """One folder of a project: where it is, where it lands, what comes."""
+    """
+    One folder of a project: where it is, where it lands, what comes.
 
-    def __init__(self, projects, project: Project, remote: Remote, parent=None):
+    `copied` is a folder made out of another one rather than from nothing.
+    It is the same window - a copy is only a folder whose boxes are filled in
+    already - but it says so, because two folders that read the same in the
+    list would fetch the same files twice.
+    """
+
+    def __init__(self, projects, project: Project, remote: Remote, parent=None,
+                 copied: bool = False):
         super().__init__(parent)
         self.projects = projects
         self.project = project
         self.remote = remote
-        self.setWindowTitle("Cluster folder")
+        self.copied = copied
+        self.setWindowTitle("Copy of a cluster folder" if copied
+                            else "Cluster folder")
         self.setMinimumWidth(620)
 
         self.cluster = QComboBox()
@@ -308,9 +326,17 @@ class RemoteDialog(QDialog):
         buttons.addWidget(save)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("<b>Where this project's data is</b>"))
+        layout.addWidget(QLabel(
+            "<b>A copy, to change into the folder beside it</b>" if copied
+            else "<b>Where this project's data is</b>"))
+        if copied:
+            layout.addWidget(_wrapped(
+                "the rules came with the copy and are its own from here on. "
+                "Change what differs - usually the folder there - before "
+                "saving, or the same files come down twice."
+            ))
         layout.addLayout(grid)
-        layout.addWidget(_faint(
+        layout.addWidget(_wrapped(
             "skip and only are wildcards matched on the path below the "
             "folder; skip wins over only. Anything over the size limit is "
             "left there and listed by name, never dropped quietly."
@@ -336,9 +362,22 @@ class RemoteDialog(QDialog):
             self.remote_path.setText(chosen)
 
     def _browse(self) -> None:
-        start = str(self.project.path or "")
+        """
+        Open where the box already points, and at the project when it is empty.
+
+        A relative folder is read against the project, the way it will be
+        read when the sync runs. One that is not there yet - half typed, or
+        about to be made - opens at the nearest folder above it that is,
+        rather than wherever the file dialog was last.
+        """
+        typed = self.local_path.text().strip()
+        start = (Remote(local_path=typed).local(self.project.path) if typed
+                 else Path(self.project.path or "."))
+        while not start.is_dir() and start.parent != start:
+            start = start.parent
+
         folder = QFileDialog.getExistingDirectory(
-            self, "Where the data lands here", start)
+            self, "Where the data lands here", str(start))
         if folder:
             self.local_path.setText(folder)
 
@@ -547,6 +586,9 @@ class SyncDialog(QDialog):
 
         edit = QPushButton("Edit")
         edit.clicked.connect(lambda: self._edit_folder(remote))
+        copy = QPushButton("Copy")
+        copy.setToolTip("another folder with these rules already filled in")
+        copy.clicked.connect(lambda: self._copy_folder(remote))
         remove = QPushButton("Remove")
         remove.clicked.connect(lambda: self._remove_folder(remote))
 
@@ -554,6 +596,7 @@ class SyncDialog(QDialog):
         head.addWidget(on)
         head.addWidget(title, 1)
         head.addWidget(edit)
+        head.addWidget(copy)
         head.addWidget(remove)
 
         row = QFrame()
@@ -589,6 +632,30 @@ class SyncDialog(QDialog):
         if RemoteDialog(self.projects, self.project, remote, self).exec_():
             self._save()
             self._refresh_folders()
+
+    def _copy_folder(self, remote: Remote) -> None:
+        """
+        The same folder again, to be changed into the one beside it.
+
+        The window opens on the copy rather than it being kept straight away:
+        a second folder identical to the first would fetch the same files
+        into the same place, so what differs is asked for first. Cancelled,
+        nothing is added.
+        """
+        copy = remote.copy()
+        if not RemoteDialog(
+                self.projects, self.project, copy, self, copied=True).exec_():
+            return
+
+        # next to the one it came from rather than at the end of the list:
+        # the two are read together
+        remotes = self.project.remotes
+        if copy in remotes and remote in remotes:
+            remotes.remove(copy)
+            remotes.insert(remotes.index(remote) + 1, copy)
+
+        self._save()
+        self._refresh_folders()
 
     def _remove_folder(self, remote: Remote) -> None:
         if QMessageBox.question(

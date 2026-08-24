@@ -20,26 +20,39 @@ The path as it would have been typed into the box, which is not always the
 path as the cluster spells it. A folder walked to from the cluster's root
 comes back relative to that root - 'co2rr/prod', the way every other folder of
 that cluster is written, so a root that is later corrected corrects this one
-too. A folder walked to from anywhere else comes back absolute. The window
-says which of the two it is about to hand back, under the tree, rather than
-leaving it to be discovered afterwards.
+too. A folder walked to from anywhere else comes back absolute. Which of the
+two it is about to hand back stands in the 'Directory' box under the tree,
+rather than being discovered afterwards.
 
 Only folders are offered. What is in one is said as a count with the names in
 its tooltip: a run folder holds thousands of files, none of which is a place
 data can be synced to or from.
+
+It is laid out as the file dialog that 'Browse…' opens for a folder on this
+machine - places down the left, 'Look in' with Up and New folder above,
+'Directory' and the two buttons below - because the two are the same question
+asked of two machines, and answering it should not feel like two different
+windows. The parts a cluster needs and a local disk does not, the reading
+line at the bottom, sit where they do not disturb that.
 """
 from __future__ import annotations
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import QSize, Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QCheckBox,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QSplitter,
+    QStyle,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -53,6 +66,9 @@ from .sync_dialog import _faint, _let_go, _line
 _PATH = Qt.UserRole
 _TYPED = Qt.UserRole + 1
 _LOADED = Qt.UserRole + 2
+
+# what a row of the side bar is: (where it is out there, what to type for it)
+_PLACE = Qt.UserRole
 
 
 class ListWorker(QThread):
@@ -82,9 +98,12 @@ class BrowseDialog(QDialog):
 
     The tree is rooted where the browsing started - the folder the box already
     named, or the cluster's root - and grows downwards as folders are opened.
-    'Up' re-roots it one level higher and the address at the top jumps it
-    anywhere, so nothing is out of reach of a browser that starts deep in a
-    scratch folder.
+    'Up' re-roots it one level higher, 'Look in' jumps it anywhere, and the
+    places down the left go back to the folders every browse starts from, so
+    nothing is out of reach of a browser that starts deep in a scratch folder.
+
+    The layout is a file dialog's, because that is the window this stands in
+    for on a machine that is not this one.
     """
 
     def __init__(self, cluster, start: str = "", parent=None):
@@ -103,6 +122,9 @@ class BrowseDialog(QDialog):
         self.setWindowTitle(f"Folders on {cluster.name or cluster.host}")
         self.setMinimumSize(620, 560)
 
+        self.folder_icon = self.style().standardIcon(QStyle.SP_DirIcon)
+
+        # 'Look in', with the two buttons a file dialog keeps beside it
         self.where = QLineEdit()
         self.where.setPlaceholderText("a folder to go to, under the root or absolute")
         self.where.setToolTip(
@@ -111,33 +133,57 @@ class BrowseDialog(QDialog):
         )
         self.where.returnPressed.connect(self._jump)
 
-        go = QPushButton("Go")
-        go.clicked.connect(self._jump)
-        up = QPushButton("Up")
-        up.setToolTip("root the tree one folder higher")
-        up.clicked.connect(self._up)
+        up = self._tool(QStyle.SP_FileDialogToParent, "Up",
+                        "root the tree one folder higher", self._up)
+        new = self._tool(QStyle.SP_FileDialogNewFolder, "New folder",
+                         "make a folder inside the one selected, out there",
+                         self._new)
 
         address = QHBoxLayout()
+        address.addWidget(QLabel("Look in:"))
         address.addWidget(self.where, 1)
-        address.addWidget(go)
         address.addWidget(up)
+        address.addWidget(new)
+
+        # the places, down the left as a file dialog puts them
+        self.places = QListWidget()
+        self.places.setIconSize(QSize(18, 18))
+        self.places.setMaximumWidth(180)
+        self.places.setToolTip("the folders a browse of this cluster starts from")
+        self.places.itemClicked.connect(self._place)
+        self._fill_places(start)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["folder"])
+        self.tree.setHeaderLabels(["Name"])
         self.tree.setAlternatingRowColors(True)
+        self.tree.setToolTip(
+            "each folder is read when it is opened, so nothing is fetched "
+            "ahead. Only folders can be chosen; what is in one is said under it."
+        )
         self.tree.itemExpanded.connect(self._expanded)
         self.tree.itemSelectionChanged.connect(self._picked)
+
+        panels = QSplitter(Qt.Horizontal)
+        panels.addWidget(self.places)
+        panels.addWidget(self.tree)
+        panels.setStretchFactor(1, 1)
+        panels.setSizes([150, 470])
 
         self.hidden = QCheckBox("show hidden")
         self.hidden.setToolTip("the folders whose name starts with a dot")
         self.hidden.toggled.connect(self._show_hidden)
 
-        new = QPushButton("New folder…")
-        new.setToolTip("make a folder inside the one selected, out there")
-        new.clicked.connect(self._new)
+        # what a file dialog calls the file name box: what 'Choose' hands back,
+        # filled in by what is selected and typed over where that is quicker
+        self.gives = QLineEdit()
+        self.gives.setPlaceholderText("the folder chosen, as it will be written")
+        self.gives.setToolTip(
+            "what 'Choose' hands back. Selecting a folder fills it in; a "
+            "folder typed here is handed back as it is typed."
+        )
+        self.gives.textChanged.connect(self._typed)
 
         self.status = _faint("")
-        self.gives = _faint("")
 
         self.choose = QPushButton("Choose")
         self.choose.setDefault(True)
@@ -146,31 +192,66 @@ class BrowseDialog(QDialog):
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
 
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.hidden)
-        buttons.addWidget(new)
-        buttons.addStretch(1)
-        buttons.addWidget(cancel)
-        buttons.addWidget(self.choose)
-
-        hint = _faint(
-            "each folder is read when it is opened, so nothing is fetched "
-            "ahead. Only folders can be chosen; what is in one is said under it."
-        )
-        hint.setWordWrap(True)
+        buttons = QGridLayout()
+        buttons.addWidget(QLabel("Directory:"), 0, 0)
+        buttons.addWidget(self.gives, 0, 1)
+        buttons.addWidget(self.choose, 0, 2)
+        buttons.addWidget(QLabel("Show:"), 1, 0)
+        buttons.addWidget(self.hidden, 1, 1)
+        buttons.addWidget(cancel, 1, 2)
+        buttons.setColumnStretch(1, 1)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("<b>Where on the cluster</b>"))
-        layout.addWidget(hint)
         layout.addLayout(address)
-        layout.addWidget(self.tree, 1)
-        layout.addWidget(self.gives)
+        layout.addWidget(panels, 1)
         layout.addWidget(_line())
         layout.addWidget(self.status)
         layout.addLayout(buttons)
 
         typed = (start or "").strip()
         self._go(cluster.path_to(typed), expand=True, typed=typed)
+
+    def _tool(self, icon, name: str, why: str, pressed) -> QToolButton:
+        """A button of the bar above the tree, drawn as a file dialog draws it."""
+        button = QToolButton()
+        button.setIcon(self.style().standardIcon(icon))
+        button.setToolTip(f"{name} - {why}")
+        button.setAutoRaise(True)
+        button.clicked.connect(pressed)
+        return button
+
+    # ----------------------------------------------------------- the places
+
+    def _fill_places(self, start: str) -> None:
+        """
+        The side bar: the few folders a browse of a cluster starts from.
+
+        What a file dialog puts there, with what a cluster has rather than
+        what a disk has: its root, the login folder, the top of the machine,
+        and the folder the box already named.
+        """
+        places = []
+        if self.cluster.root:
+            places.append((self.cluster.path_to(""), "", QStyle.SP_DriveHDIcon,
+                           self.cluster.name or self.cluster.host))
+        places.append(("~", "~", QStyle.SP_DirHomeIcon, "login folder"))
+        places.append(("/", "/", QStyle.SP_ComputerIcon, "the machine"))
+
+        typed = (start or "").strip()
+        if typed:
+            places.append((self.cluster.path_to(typed), typed, QStyle.SP_DirIcon,
+                           typed.rstrip("/").rsplit("/", 1)[-1] or typed))
+
+        for path, as_typed, icon, name in places:
+            item = QListWidgetItem(self.style().standardIcon(icon), name)
+            item.setData(_PLACE, (path, as_typed))
+            item.setToolTip(path)
+            self.places.addItem(item)
+
+    def _place(self, item: QListWidgetItem) -> None:
+        """A place clicked: the tree is rooted there, as 'Go' would root it."""
+        path, as_typed = item.data(_PLACE)
+        self._go(path, expand=True, typed=as_typed)
 
     # ------------------------------------------------------------- the tree
 
@@ -254,6 +335,7 @@ class BrowseDialog(QDialog):
             self.rooting = None
             self.where.setText(found.path)
             root = QTreeWidgetItem(self.tree, [found.path])
+            root.setIcon(0, self.style().standardIcon(QStyle.SP_DirOpenIcon))
             root.setData(0, _PATH, found.path)
             # kept as it was typed, empty and all: an empty root is what makes
             # what is under it come back as 'co2rr/prod' rather than in full
@@ -277,6 +359,7 @@ class BrowseDialog(QDialog):
 
         for name in found.folders:
             child = QTreeWidgetItem(item, [name])
+            child.setIcon(0, self.folder_icon)
             child.setData(0, _PATH, found.child(name))
             child.setData(0, _TYPED, f"{typed.rstrip('/')}/{name}" if typed
                           else name)
@@ -291,6 +374,7 @@ class BrowseDialog(QDialog):
         if found.files:
             names = found.files
             note = self._note(item, f"{len(names)} file(s)")
+            note.setIcon(0, self.style().standardIcon(QStyle.SP_FileIcon))
             note.setToolTip(0, "\n".join(names[:40])
                             + ("\n…" if len(names) > 40 else ""))
         elif not found.folders:
@@ -344,23 +428,23 @@ class BrowseDialog(QDialog):
         return item
 
     def _picked(self) -> None:
-        """Say what 'Choose' would hand back, before it is pressed."""
+        """Put what 'Choose' would hand back in the box, before it is pressed."""
         item = self._selected()
-        self.choose.setEnabled(item is not None)
         if item is None:
             self.gives.setText("")
             return
+        self.gives.setText(str(item.data(0, _TYPED) or item.data(0, _PATH)))
 
-        typed = str(item.data(0, _TYPED) or "")
-        self.gives.setText(
-            f"chooses  {typed}" if typed
-            else f"chooses  {item.data(0, _PATH)}  (the root itself)")
+    def _typed(self, text: str) -> None:
+        """A folder typed into the box is as good as one selected in the tree."""
+        self.choose.setEnabled(bool(text.strip()))
 
     def _choose(self) -> None:
-        item = self._selected()
-        if item is None:
+        """Hand back what is in the box, selected or typed over."""
+        typed = self.gives.text().strip()
+        if not typed:
             return
-        self.chosen = str(item.data(0, _TYPED) or item.data(0, _PATH))
+        self.chosen = typed
         self.accept()
 
     # ------------------------------------------------------------ making one

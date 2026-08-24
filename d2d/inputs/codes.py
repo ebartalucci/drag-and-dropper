@@ -65,7 +65,7 @@ class Code:
     # --- the deck itself
     deck: type                      # the Input class; `.read`, `.new`, `.from_text`
     paths: dict                     # the handful of places the recipes write to
-    called: str = "deck"            # what one is called, in a sentence
+    called: str = "main template"   # what one is called, in a sentence
     variables_called: str = "variables"
 
     # --- what its files look like, for a tree to filter and a click to open
@@ -215,7 +215,7 @@ CP2K = Code(
     label="CP2K",
     deck=cp2k.Input,
     paths=derive.PATHS,
-    called="deck",
+    called="main template",
     variables_called="@SET variables",
     patterns=("*.inp", "*.inc", "*.restart"),
     suffixes=(".inp", ".inc", ".restart"),
