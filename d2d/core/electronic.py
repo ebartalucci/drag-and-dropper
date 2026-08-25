@@ -74,6 +74,9 @@ class BandStructure:
     eigenvalues: np.ndarray                  # (Nspin, Nk, Nband)
     weights: np.ndarray | None = None        # (Nk, )
     occupations: np.ndarray | None = None    # (Nspin, Nk, N_bands)
+    spin_projections: np.ndarray | None = None  # (Nk, N_bands, 3): <Sx>,<Sy>,<Sz>
+                                             # per k-point and band, for SOC runs
+                                             # (e.g. a VASP PROCAR); None otherwise
     fermi_level: float | None = None         # Fermi energy in eV
     k_distances: np.ndarray  | None = None   # (Nk, ) distance along the k-path in reciprocal space
     k_labels: dict[int, str] | None = None   # k-point index → high-symmetry label, e.g. {0: "Γ", 10: "X"}

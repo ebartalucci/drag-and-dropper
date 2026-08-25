@@ -38,6 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -47,13 +48,18 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QSlider,
     QSpinBox,
     QWidget,
 )
 
+from ..analysers.rashba import rashba_split
+from ..analysers.spin_texture import spin_texture
 from ..plotters import (
     build_bandstructure_figure,
     build_dos_figure,
+    build_spin_texture_figure,
+    overlay_rashba_fit,
     plot_charges,
     plot_levels,
     plot_orbital,
@@ -1003,6 +1009,31 @@ def _names(text: str) -> dict:
     return names
 
 
+class BandsPlotting(EnergyPlotting):
+    """The shared energy controls, plus colouring the bands by a spin projection.
+
+    Only does anything for a noncollinear run that carries spin projections (a
+    VASP PROCAR or QE `.dat.1/.2/.3`); a plain run stays black.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.color_by = QComboBox()
+        self.color_by.addItem("plain", None)
+        self.color_by.addItem("Sx", "sx")
+        self.color_by.addItem("Sy", "sy")
+        self.color_by.addItem("Sz", "sz")
+        self.color_by.setToolTip(
+            "colour the bands by a spin component - needs a noncollinear (SOC) "
+            "run with projections (VASP PROCAR / QE .dat.1,.2,.3)"
+        )
+        self.layout().addWidget(QLabel("colour by"))
+        self.layout().addWidget(self.color_by)
+
+    def values(self) -> dict:
+        return {**super().values(), "color_by": self.color_by.currentData()}
+
+
 def draw_bands(figure, runs, values) -> Outcome:
     build_bandstructure_figure(
         runs["electronic"].data,
@@ -1010,6 +1041,7 @@ def draw_bands(figure, runs, values) -> Outcome:
         title=values["title"],
         elim=values["elim"],
         shift_efermi=values["shift_efermi"],
+        color_by=values.get("color_by"),
     )
     return Outcome()
 
@@ -1028,6 +1060,311 @@ def draw_dos(figure, runs, values) -> Outcome:
         names=values["names"],
     )
     return Outcome()
+
+
+def _hs_points(bs):
+    """The selectable high-symmetry points as (k_distance, label) pairs.
+
+    Mirrors what the band plot puts on the x-axis: the named ticks when the run
+    has high-symmetry labels (Γ, X, ...), else the detected segment breaks with
+    the same K1, K2, ... numbering the plot falls back to - so a run without
+    labels is still selectable by its K-points.
+    """
+    if bs is None:
+        return []
+    if bs.tick_positions:
+        return list(zip((float(p) for p in bs.tick_positions), bs.tick_labels))
+    if bs.k_distances is None:
+        return []
+    return [(float(bs.k_distances[i]), f"K{j + 1}")
+            for j, i in enumerate(bs.segment_breaks)]
+
+
+class RashbaProcessing(Options):
+    """
+    Which band pair to fit for a Rashba split, around which high-symmetry point.
+
+    The one calculation the band plot needs a hand with: pick the two split
+    branches and the point they are degenerate at, and `analysers.rashba` reads
+    off alpha_R. The band indices and the point can be typed here or filled by
+    clicking the plot (see d2d.gui.analysis_tab) - either way it is the same fit.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._ready = False
+
+        self.compute = QCheckBox("compute α_R")
+        self.compute.setChecked(True)
+        self.compute.setToolTip(
+            "fit a parabola to the two split branches and report the Rashba "
+            "parameter; leave off to just draw the bands"
+        )
+
+        self.lower = QSpinBox()
+        self.upper = QSpinBox()
+        for box in (self.lower, self.upper):
+            box.setMaximumWidth(64)
+            box.setToolTip("band index of a split branch (click a band to set it)")
+        self.upper.setValue(1)
+
+        self.hs = QComboBox()
+        self.hs.setToolTip("high-symmetry point the branches are degenerate at")
+        self.toward = QComboBox()
+        self.toward.setToolTip("point to fit toward - sets the cut direction")
+
+        self.window = QLineEdit("0.08")
+        self.window.setMaximumWidth(56)
+        self.window.setToolTip("half-width of the fit window along the cut, in 1/Å")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.compute)
+        layout.addWidget(QLabel("bands"))
+        layout.addWidget(self.lower)
+        layout.addWidget(QLabel("–"))
+        layout.addWidget(self.upper)
+        layout.addWidget(QLabel("at"))
+        layout.addWidget(self.hs)
+        layout.addWidget(QLabel("toward"))
+        layout.addWidget(self.toward)
+        layout.addWidget(QLabel("window"))
+        layout.addWidget(self.window)
+        layout.addStretch(1)
+
+    def refresh(self, dataset) -> None:
+        """Offer this run's high-symmetry points and its band range."""
+        es = getattr(dataset, "data", None)
+        bs = getattr(es, "band_structure", None) if es is not None else None
+        points = _hs_points(bs)
+        self._ready = bool(points)
+        self.compute.setEnabled(self._ready)
+        if not self._ready:
+            return
+
+        last = max(bs.n_bands - 1, 0)
+        for box in (self.lower, self.upper):
+            box.setMaximum(last)
+
+        self._fill(self.hs, points)
+        self._fill(self.toward, points)
+        # start the two on different points, so a fit direction exists by default
+        if self.toward.count() > 1 and self.toward.currentData() == self.hs.currentData():
+            self.toward.setCurrentIndex((self.hs.currentIndex() + 1) % self.toward.count())
+
+    @staticmethod
+    def _fill(combo, points) -> None:
+        want = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        for pos, label in points:
+            combo.addItem(label, float(pos))
+        if want is not None:
+            idx = combo.findData(want)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
+
+    def values(self) -> dict:
+        try:
+            window = float(self.window.text())
+        except ValueError:
+            raise ValueError("the Rashba window is a number in 1/Å, e.g. 0.08") from None
+        if window <= 0:
+            raise ValueError("the Rashba window must be positive, e.g. 0.08")
+        return {
+            "rashba_compute": self.compute.isChecked(),
+            "band_lower": self.lower.value(),
+            "band_upper": self.upper.value(),
+            "hs_pos": self.hs.currentData(),
+            "toward_pos": self.toward.currentData(),
+            "window": window,
+        }
+
+    # --- filled by clicking the plot (analysis_tab) ------------------------
+
+    def set_band(self, band_index: int) -> None:
+        """A click on a band: fit it and the next one up as the split pair."""
+        top = self.lower.maximum()
+        self.lower.setValue(min(band_index, top))
+        self.upper.setValue(min(band_index + 1, top))
+
+    def set_hs_position(self, position: float) -> None:
+        """A click near a high-symmetry vertical: fit around that point."""
+        if not self.hs.count():
+            return
+        idx = min(range(self.hs.count()),
+                  key=lambda i: abs(self.hs.itemData(i) - position))
+        self.hs.setCurrentIndex(idx)
+
+
+def draw_rashba(figure, runs, values) -> Outcome:
+    import numpy as np
+
+    es = runs["electronic"].data
+    build_bandstructure_figure(
+        es, figure=figure, title=values["title"], elim=values["elim"],
+        shift_efermi=values["shift_efermi"], pickable=True,
+    )
+    if not values.get("rashba_compute"):
+        return Outcome()
+
+    bs = es.band_structure
+    if bs is None:
+        raise ValueError("this run has no band structure to fit.")
+    if values["hs_pos"] is None or values["toward_pos"] is None:
+        raise ValueError("choose a high-symmetry point and a direction to fit toward.")
+
+    kdist = np.asarray(bs.k_distances)
+    hs_kindex = int(np.argmin(np.abs(kdist - values["hs_pos"])))
+    toward_kindex = int(np.argmin(np.abs(kdist - values["toward_pos"])))
+    if toward_kindex == hs_kindex:
+        raise ValueError("the direction point must differ from the high-symmetry point.")
+
+    lower, upper = values["band_lower"], values["band_upper"]
+    band_indices = (lower,) if lower == upper else (lower, upper)
+    fit = rashba_split(bs, band_indices, hs_kindex, toward_kindex, window=values["window"])
+
+    shift = (es.fermi_level or 0.0) if values["shift_efermi"] else 0.0
+    axes = figure.get_axes()
+    if axes:
+        overlay_rashba_fit(axes[0], bs, fit, energy_shift=shift)
+
+    summary = fit.summary()
+    if fit.rashba is None:
+        summary += ("\n(no branch dips within this window - check the bands and "
+                    "direction, or widen the window; an avoided crossing will "
+                    "not fit a Rashba parabola.)")
+    return Outcome(summary=summary)
+
+
+class SpinTextureProcessing(Options):
+    """
+    A constant-energy spin-texture cut: which band(s), at what energy, how thick.
+
+    The energy is a slider rather than a box on purpose - it is the point of the
+    view: scroll it and the loops appear, grow and swap spin as the cut sweeps
+    through E_F. Moving it re-draws live (the panel listens on `changed`), so
+    there is nothing to press between frames.
+    """
+
+    changed = pyqtSignal()               # a control moved; the panel re-runs live
+
+    ENERGY_MEV = 1000                    # slider spans E_F ± 1.0 eV
+    ENERGY_STEP_MEV = 5
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.all_bands = QCheckBox("all bands")
+        self.all_bands.setChecked(True)
+        self.all_bands.setToolTip(
+            "cut every band at this energy (a full constant-energy surface)")
+        self.band = QSpinBox()
+        self.band.setMaximumWidth(64)
+        self.band.setEnabled(False)
+        self.band.setToolTip("band to cut - uncheck 'all bands' to choose one")
+        self.all_bands.toggled.connect(lambda on: self.band.setEnabled(not on))
+        self.all_bands.toggled.connect(self.changed)
+        self.band.valueChanged.connect(self._debounce)
+
+        self.energy = QSlider(Qt.Horizontal)
+        self.energy.setRange(-self.ENERGY_MEV, self.ENERGY_MEV)
+        self.energy.setValue(0)
+        self.energy.setSingleStep(self.ENERGY_STEP_MEV)
+        self.energy.setPageStep(50)
+        self.energy.setMinimumWidth(160)
+        self.energy.setToolTip(
+            "energy of the cut relative to E_F - scroll to move the shell")
+        self.readout = QLabel("E−E_F = +0.000 eV")
+        self.readout.setMinimumWidth(118)
+
+        self.width = QLineEdit("0.02")
+        self.width.setMaximumWidth(56)
+        self.width.setToolTip("half-thickness of the energy shell, in eV")
+        self.width.editingFinished.connect(self.changed)
+
+        self.arrows = QCheckBox("arrows")
+        self.arrows.setChecked(True)
+        self.arrows.setToolTip("overlay the in-plane spin (Sx, Sy) as arrows")
+        self.arrows.toggled.connect(self.changed)
+
+        # a fast slider drag would redraw every step; coalesce to ~150 ms
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self.changed)
+        self.energy.valueChanged.connect(self._on_energy)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.all_bands)
+        layout.addWidget(QLabel("band"))
+        layout.addWidget(self.band)
+        layout.addWidget(QLabel("E"))
+        layout.addWidget(self.energy, 1)
+        layout.addWidget(self.readout)
+        layout.addWidget(QLabel("width"))
+        layout.addWidget(self.width)
+        layout.addWidget(self.arrows)
+
+    def _on_energy(self, value_mev: int) -> None:
+        self.readout.setText(f"E−E_F = {value_mev / 1000:+.3f} eV")
+        self._timer.start()
+
+    def _debounce(self, *_) -> None:
+        self._timer.start()
+
+    def refresh(self, dataset) -> None:
+        es = getattr(dataset, "data", None)
+        bs = getattr(es, "band_structure", None) if es is not None else None
+        ready = bs is not None and getattr(bs, "spin_projections", None) is not None
+        self.setEnabled(ready)               # grey the whole row when there is no SOC data
+        if not ready:
+            return
+        self.band.blockSignals(True)         # setMaximum must not trigger a live redraw
+        self.band.setMaximum(max(bs.n_bands - 1, 0))
+        self.band.setEnabled(not self.all_bands.isChecked())
+        self.band.blockSignals(False)
+
+    def values(self) -> dict:
+        try:
+            width = float(self.width.text())
+        except ValueError:
+            raise ValueError("the shell width is a number in eV, e.g. 0.02") from None
+        if width <= 0:
+            raise ValueError("the shell width must be positive, e.g. 0.02")
+        return {
+            "st_all_bands": self.all_bands.isChecked(),
+            "st_band": self.band.value(),
+            "st_energy": self.energy.value() / 1000.0,
+            "st_width": width,
+            "st_arrows": self.arrows.isChecked(),
+        }
+
+
+def draw_spin_texture(figure, runs, values) -> Outcome:
+    es = runs["electronic"].data
+    bs = es.band_structure
+    if bs is None or getattr(bs, "spin_projections", None) is None:
+        raise ValueError(
+            "this run has no spin projections - a spin texture needs a "
+            "noncollinear (SOC) VASP run with a PROCAR (LSORBIT=.TRUE., LORBIT=11)."
+        )
+
+    recip = getattr(es.structure, "reciprocal_lattice", None)
+    band = None if values["st_all_bands"] else values["st_band"]
+    sl = spin_texture(bs, band_index=band, energy=values["st_energy"],
+                      width=values["st_width"], recip_lattice=recip)
+    build_spin_texture_figure(
+        sl, arrows=values["st_arrows"], figure=figure,
+        title=f"Spin texture   E−E_F = {values['st_energy']:+.3f} eV",
+    )
+    where = "all bands" if band is None else f"band {band}"
+    return Outcome(
+        summary=f"{sl.n_points} k-points on the "
+                f"E−E_F={values['st_energy']:+.3f} eV shell ({where})"
+    )
 
 
 # --- the workflows ---------------------------------------------------------
@@ -1184,8 +1521,23 @@ ANALYSES = [
         key="bands",
         label="Band structure",
         structures=("electronic",),
-        plotting=EnergyPlotting,
+        plotting=BandsPlotting,
         run=draw_bands,
+    ),
+    Analysis(
+        key="rashba",
+        label="Rashba splitting",
+        structures=("electronic",),
+        processing=RashbaProcessing,
+        plotting=EnergyPlotting,
+        run=draw_rashba,
+    ),
+    Analysis(
+        key="spin_texture",
+        label="Spin texture (2D)",
+        structures=("electronic",),
+        processing=SpinTextureProcessing,
+        run=draw_spin_texture,
     ),
     Analysis(
         key="dos",

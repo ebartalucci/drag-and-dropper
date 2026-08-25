@@ -14,6 +14,7 @@ software-aware k-path labeller is planned separately).
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -92,13 +93,85 @@ def read_bands(gnu, fermi=None) -> BandStructure:
     eigenvalues = per_band[:, :, 1].T[None, :, :]  # (1, Nk, Nband)
     n_k = eigenvalues.shape[1]
 
-    return BandStructure(
-        k_points=np.zeros((n_k, 3)),              # crystal coords not in .gnu
+    bs = BandStructure(
+        k_points=np.zeros((n_k, 3)),              # filled from the filband below
         eigenvalues=eigenvalues,
         fermi_level=fermi,
         k_distances=k_distances,
         path_mask=np.ones(n_k, dtype=bool),       # every point is on the path
     )
+
+    # The `.gnu` carries only k-path distances. The raw `bands.x` filband it was
+    # made from (`X.dat`, drop the `.gnu`) carries the real (kx,ky,kz), and its
+    # spin siblings `X.dat.1/.2/.3` carry <Sx>,<Sy>,<Sz> per band - what a 2D
+    # spin texture needs. Attach them when they are there; a plain path without
+    # them just keeps zero k-vectors and no projections.
+    _attach_filband(bs, path)
+    return bs
+
+
+def read_filband(path):
+    """
+    Parse a raw QE `bands.x` filband file (not the `.gnu`): a
+    `&plot nbnd=.., nks=.. /` header, then per k-point a `kx ky kz` line
+    followed by nbnd values wrapped across lines.
+
+    Returns
+    -------
+    (kvecs, values) with kvecs shaped (Nk, 3) - the k-vectors in QE's 2*pi/alat
+    Cartesian units - and values shaped (Nk, Nband). Used for the eigenvalues in
+    the main file and for a spin component in each `.1/.2/.3` sibling.
+    """
+    lines = Path(path).read_text(errors="ignore").splitlines()
+    header = re.search(r"nbnd\s*=\s*(\d+).*?nks\s*=\s*(\d+)", lines[0])
+    if header is None:
+        raise ValueError(f"{path} is not a QE filband file (no nbnd/nks header).")
+    nbnd, nks = int(header.group(1)), int(header.group(2))
+
+    nums = []
+    for line in lines[1:]:
+        for token in line.split():
+            try:
+                nums.append(float(token))           # 'nan' parses fine; junk -> nan
+            except ValueError:
+                nums.append(np.nan)
+
+    per_k = 3 + nbnd
+    need = nks * per_k
+    if len(nums) < need:
+        raise ValueError(f"{path}: expected {need} numbers, found {len(nums)}.")
+    block = np.asarray(nums[:need]).reshape(nks, per_k)
+    return block[:, :3], block[:, 3:]
+
+
+def _attach_filband(bs, gnu_path: Path) -> None:
+    """Fill real k-vectors and spin projections from a `.gnu`'s raw siblings."""
+    if not gnu_path.name.endswith(".gnu"):
+        return
+    raw = gnu_path.with_name(gnu_path.name[:-4])     # 'X.dat.gnu' -> 'X.dat'
+    n_k, n_b = bs.eigenvalues.shape[1], bs.eigenvalues.shape[2]
+
+    if raw.exists():
+        try:
+            kvecs, _ = read_filband(raw)
+            if kvecs.shape[0] == n_k:
+                bs.k_points = kvecs
+        except Exception:
+            pass
+
+    components = []
+    for i in (1, 2, 3):
+        sibling = raw.with_name(raw.name + f".{i}")
+        if not sibling.exists():
+            return
+        try:
+            _, values = read_filband(sibling)
+        except Exception:
+            return
+        if values.shape != (n_k, n_b):
+            return
+        components.append(values)
+    bs.spin_projections = np.stack(components, axis=-1)   # (Nk, Nband, 3)
 
 
 def read_dos(dos) -> DensityOfStates:

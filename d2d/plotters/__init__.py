@@ -25,8 +25,10 @@ _WHERE = {
     "molecule_html": "molecule3d",
     "plot_bandstructure": "bandstructure",
     "build_bandstructure_figure": "bandstructure",
+    "overlay_rashba_fit": "bandstructure",
     "plot_dos": "dos",
     "build_dos_figure": "dos",
+    "build_spin_texture_figure": "spin_texture",
 }
 
 __all__ = sorted(_WHERE)

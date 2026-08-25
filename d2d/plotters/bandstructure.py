@@ -69,6 +69,8 @@ class _BandPlotSpec:
     shift_efermi: bool
     theme: dict
     linewidth: float
+    pickable: bool = False           # tag each band line for click-to-select in a GUI
+    color_by: str | None = None      # 'sx'/'sy'/'sz': colour bands by a spin projection
 
 
 def _normalize_source(structure):
@@ -92,7 +94,7 @@ def _normalize_source(structure):
 
 def build_bandstructure_figure(structure, backend="static", shift_efermi=True,
                                 elim=(-6, 6), title=None, theme=None, linewidth=0.9,
-                                figure=None):
+                                figure=None, pickable=False, color_by=None):
     """
     Pure figure builder - see module docstring for GUI-embedding usage.
 
@@ -148,6 +150,7 @@ def build_bandstructure_figure(structure, backend="static", shift_efermi=True,
         bs=bs, eigenvalues=eigenvalues, efermi_plot=efermi_plot,
         spin_resolved=spin_resolved, spin_type=spin_type, title=title,
         elim=elim, shift_efermi=shift_efermi, theme=theme, linewidth=linewidth,
+        pickable=pickable, color_by=color_by,
     )
 
     if backend == "static":
@@ -269,7 +272,8 @@ def _build_static(spec, figure=None):
                 (ax_dn, spec.eigenvalues[1], "Spin ↓", theme["band_dn"]),
             ]:
                 _mpl_style_axes(ax, theme)
-                _mpl_draw_bands(ax, bs.k_distances, eig, color=color, lw=spec.linewidth)
+                _mpl_draw_bands(ax, bs.k_distances, eig, color=color,
+                                lw=spec.linewidth, pickable=spec.pickable)
                 ax.axhline(spec.efermi_plot, color=theme["fermi"], lw=1.0, ls="--", alpha=0.85)
                 _mpl_apply_kpath_decorations(ax, bs, spec.elim, theme)
                 ax.set_title(spin_label, color=theme["text"], fontsize=11, pad=6)
@@ -291,7 +295,19 @@ def _build_static(spec, figure=None):
             fig.patch.set_facecolor(theme["bg"])
             _mpl_style_axes(ax, theme)
 
-            _mpl_draw_bands(ax, bs.k_distances, spec.eigenvalues[0], color=theme["band_up"], lw=spec.linewidth)
+            comp = {"sx": 0, "sy": 1, "sz": 2}.get(spec.color_by)
+            spin = None if comp is None else _spin_along_path(bs, comp)
+            if spin is not None:
+                mappable = _mpl_draw_spin_bands(
+                    ax, bs.k_distances, spec.eigenvalues[0], spin,
+                    lw=max(spec.linewidth, 1.3))
+                cbar = fig.colorbar(mappable, ax=ax, pad=0.02)
+                cbar.set_label(rf"$S_{spec.color_by[1]}$ projection",
+                               color=theme["text"], fontsize=11)
+            else:
+                _mpl_draw_bands(ax, bs.k_distances, spec.eigenvalues[0],
+                                color=theme["band_up"], lw=spec.linewidth,
+                                pickable=spec.pickable)
             ax.axhline(spec.efermi_plot, color=theme["fermi"], lw=1.0, ls="--", alpha=0.85)
             _mpl_apply_kpath_decorations(ax, bs, spec.elim, theme)
 
@@ -323,11 +339,69 @@ def _mpl_style_axes(ax, theme):
     ax.grid(axis="y", which="minor", color=theme["grid"], lw=0.2, zorder=0)
 
 
-def _mpl_draw_bands(ax, k_distances, energies, color, lw=0.9, alpha=0.9):
-    """Draw all bands (columns of energies) onto ax."""
+def _mpl_draw_bands(ax, k_distances, energies, color, lw=0.9, alpha=0.9,
+                    pickable=False):
+    """Draw all bands (columns of energies) onto ax.
+
+    With `pickable`, every band line is given a pick radius and tagged with its
+    band index on `.d2d_band`, so a GUI can turn a click on a band into that
+    index (see d2d.gui.analysis_tab click-to-select).
+    """
     _, nb = energies.shape
     for ib in range(nb):
-        ax.plot(k_distances, energies[:, ib], color=color, lw=lw, alpha=alpha)
+        line, = ax.plot(k_distances, energies[:, ib], color=color, lw=lw, alpha=alpha)
+        if pickable:
+            line.set_picker(True)       # enable click-to-select on this line
+            line.set_pickradius(5)      # points; a click this close counts as a hit
+            line.d2d_band = ib
+
+
+def _spin_along_path(bs, comp):
+    """The spin component `comp` (0=Sx,1=Sy,2=Sz) along the drawn band path.
+
+    Masks the raw (Nk, Nband, 3) spin_projections to the band path exactly as
+    the eigenvalues are, giving (Nk0, Nband) aligned with them. None when the
+    run has no projections (i.e. not a noncollinear PROCAR/QE run).
+    """
+    proj = getattr(bs, "spin_projections", None)
+    if proj is None:
+        return None
+    proj = np.asarray(proj)
+    if bs.path_mask is not None:
+        proj = proj[bs.path_mask]
+    return proj[:, :, comp]
+
+
+def _mpl_draw_spin_bands(ax, k_distances, energies, spin, cmap="coolwarm", lw=1.4):
+    """
+    Draw each band as a line coloured by a per-segment spin value.
+
+    `energies` and `spin` are both (Nk, Nband). Each band becomes a
+    LineCollection whose segments carry the average of the spin at their two
+    ends, on a colour range symmetric about zero. Returns the last collection
+    as the colorbar mappable.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
+
+    finite = np.abs(spin)[np.isfinite(spin)]
+    vmax = float(finite.max()) if finite.size else 1.0
+    if vmax == 0:
+        vmax = 1.0
+    norm = plt.Normalize(-vmax, vmax)
+
+    k = np.asarray(k_distances)
+    mappable = None
+    _, nb = energies.shape
+    for ib in range(nb):
+        pts = np.column_stack([k, energies[:, ib]]).reshape(-1, 1, 2)
+        segments = np.concatenate([pts[:-1], pts[1:]], axis=1)
+        seg_spin = 0.5 * (spin[:-1, ib] + spin[1:, ib])
+        lc = LineCollection(segments, cmap=cmap, norm=norm, linewidth=lw, zorder=2)
+        lc.set_array(seg_spin)
+        ax.add_collection(lc)
+        mappable = lc
+    return mappable
 
 
 def _mpl_apply_kpath_decorations(ax, bs, elim, theme):
@@ -349,6 +423,49 @@ def _mpl_apply_kpath_decorations(ax, bs, elim, theme):
         ax.set_xticks([k_distances[i] for i in bs.segment_breaks])
         ax.set_xticklabels([f"K{j+1}" for j in range(len(bs.segment_breaks))],
                             color=theme["tick"], fontsize=9)
+
+
+def overlay_rashba_fit(ax, bands, fit, energy_shift=0.0, color="#ff7f0e"):
+    """
+    Draw a d2d.analysers.rashba fit on top of an already-drawn band structure.
+
+    For each branch that has an in-window minimum it draws the fitted parabola
+    across the fit window, marks the offset minimum (k0) and the degeneracy
+    point, and labels alpha_R. `energy_shift` must be the same value the bands
+    were shifted by (the Fermi level when shift_efermi was on), so the overlay
+    lands on the drawn curves rather than the raw eigenvalues.
+
+    ax    : the Axes the bands were drawn on (single/SOC panel, or one spin panel)
+    bands : the same BandStructure that was plotted (for its k_distances)
+    fit   : a d2d.analysers.rashba.RashbaFit
+    """
+    k_distances = bands.k_distances
+    hs_x = k_distances[fit.hs_kindex]
+    arm_sign = 1 if fit.toward_kindex >= fit.hs_kindex else -1
+    ks = np.linspace(0.0, arm_sign * fit.window, 60)
+
+    def energy(poly, kk):
+        a, b, c = poly
+        return a * kk ** 2 + b * kk + c - energy_shift
+
+    # the degeneracy point the branches share
+    ax.plot([hs_x], [fit.E_cross - energy_shift], "o", color=color, ms=5, zorder=6)
+
+    for branch in fit.branches:
+        if not branch.has_extremum:
+            continue
+        ax.plot(hs_x + ks, energy(branch.poly, ks), color=color, lw=1.6,
+                ls="--", alpha=0.95, zorder=5)
+        kv = branch.k0
+        ax.plot([hs_x + kv], [energy(branch.poly, kv)], "v", color=color,
+                ms=7, zorder=6)
+        ax.annotate(
+            rf"$\alpha_R$={branch.alpha_R:.2f} eV$\cdot\AA$",
+            xy=(hs_x + kv, energy(branch.poly, kv)),
+            xytext=(6, -14), textcoords="offset points",
+            color=color, fontsize=9, zorder=6,
+        )
+    return ax
 
 
 # --------------------------------------------------------------------------
