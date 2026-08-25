@@ -64,7 +64,7 @@ from PyQt5.QtWidgets import (
 from ..writers import save as save_run
 from ..writers.saved import SUFFIX
 from . import web
-from .analyses import ANALYSES, NoOptions, slot_name, takes
+from .analyses import ANALYSES, NoOptions, takes
 from .load_dialog import LoadRunDialog
 from .session import Session
 from .widgets import FolderChooser
@@ -557,9 +557,9 @@ class SourceRow(QWidget):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        for slot in analysis.structures:
+        for index, slot in enumerate(analysis.structures):
             combo = QComboBox()
-            combo.setToolTip(f"the {slot_name(slot)} to work on")
+            combo.setToolTip(f"the {analysis.name_of(index)} to work on")
             # a run is named after its files, which are long: the menu must
             # not grow to fit the longest of them, or four panels do not fit
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
@@ -569,7 +569,7 @@ class SourceRow(QWidget):
             # wide that the bar between two panels has nowhere to be dragged
             combo.setMinimumWidth(60)
             if len(analysis.structures) > 1:
-                label = slot_name(slot)
+                label = analysis.name_of(index)
                 optional = label in analysis.optional
                 caption = QLabel(label + (" (opt.)" if optional else ""))
                 caption.setStyleSheet("color:#555")
@@ -582,9 +582,11 @@ class SourceRow(QWidget):
     def refresh(self) -> None:
         """Offer the runs of the right kind, keeping what is chosen."""
         unread = self.session.unread()
-        for slot, combo in zip(self.analysis.structures, self.combos):
+        for index, (slot, combo) in enumerate(
+            zip(self.analysis.structures, self.combos)
+        ):
             wanted = self._still_wanted(combo.currentData())
-            optional = slot_name(slot) in self.analysis.optional
+            optional = self.analysis.name_of(index) in self.analysis.optional
 
             combo.blockSignals(True)
             combo.clear()
@@ -592,12 +594,12 @@ class SourceRow(QWidget):
                 combo.addItem(NOTHING, None)
             for dataset in self.session.of_structure(takes(slot)):
                 combo.addItem(dataset.name, ("dataset", dataset.name))
-            for index, candidate in unread:
+            for place, candidate in unread:
                 if candidate.structure in takes(slot) and candidate.complete:
                     combo.addItem(NOT_READ + candidate.describe(),
-                                  ("found", index))
+                                  ("found", place))
 
-            found = combo.findData(wanted)
+            found = _entry(combo, wanted)
             combo.setCurrentIndex(found if found >= 0 else 0)
             combo.blockSignals(False)
 
@@ -631,24 +633,41 @@ class SourceRow(QWidget):
         Every run this analysis needs, read if it has not been read yet.
 
         Keyed by the core data structure each one turned out to be, which is
-        what an analysis taking either a structure or a trajectory looks at.
+        what an analysis taking either a structure or a trajectory looks at -
+        or by the slot's own name, when the analysis gave its slots names
+        because their kind would not tell them apart.
         """
         found = {}
-        for slot, combo in zip(self.analysis.structures, self.combos):
+        for index, combo in enumerate(self.combos):
+            name = self.analysis.name_of(index)
             chosen = combo.currentData()
             if not chosen:
-                if slot_name(slot) not in self.analysis.optional:
-                    raise LookupError(
-                        f"choose a {slot_name(slot)} for this analysis"
-                    )
+                if name not in self.analysis.optional:
+                    raise LookupError(f"choose a {name} for this analysis")
                 continue
             if chosen[0] == "dataset":
                 dataset = self.session.datasets.get(chosen[1])
             else:
                 dataset = self.session.load_found(self.session.found[chosen[1]])
             if dataset is not None:
-                found[dataset.structure] = dataset
+                found[self.analysis.slot_key(index, dataset.structure)] = dataset
         return found
+
+
+def _entry(combo, wanted) -> int:
+    """
+    Where in a menu one choice sits, -1 when it is no longer offered.
+
+    Not `QComboBox.findData`: what a menu here carries is a tuple, and Qt
+    compares two Python objects held in a QVariant by identity rather than by
+    value. A choice that outlived a refresh is the same tuple built again, not
+    the same object, so `findData` does not find it - and the menu quietly
+    falls back to its first entry, losing what was chosen.
+    """
+    for index in range(combo.count()):
+        if combo.itemData(index) == wanted:
+            return index
+    return -1
 
 
 class AnalysisPanel(QGroupBox):

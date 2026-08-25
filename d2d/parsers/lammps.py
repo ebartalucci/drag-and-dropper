@@ -5,11 +5,27 @@ Readers, each taking the exact path of one file:
     read_thermo -- the thermodynamic output of a run, from the log file and,
                    when there is one, a ``fix print`` file
 
-The column names are always taken from the log file, from the header line
-printed directly above the thermo values, so they are available whether or
-not the run also wrote a thermo file.  The values themselves come either from
-the same log file or from a separate ``fix print`` file such as the
-``thermo.out`` produced by::
+The column names are always taken from the log file, so they are available
+whether or not the run also wrote a thermo file.  A log writes its thermo
+output in one of two shapes, and both are read:
+
+* the default table, one row per step under a header line::
+
+      Step Temp E_pair TotEng Press
+         0  300.0  -650338.25  -612172.47  -123.46
+
+* the block ``thermo_style multi``, or any style under ``thermo_modify line
+  multi``, writes instead - the values wrapped three to a line::
+
+      ---------------- Step     1000 ----- CPU = 12.3456 (sec) ----------------
+      Step     = 1000         Temp     = 300.1437     Volume   = 809150.1234
+      PotEng   = -650300.1234 KinEng   = 38160.4321   TotEng   = -612139.6913
+
+  The built-in 'multi' style does not print Step among the pairs, so the step
+  of such a block is taken from the rule above it.
+
+The values themselves come either from the same log file or from a separate
+``fix print`` file such as the ``thermo.out`` produced by::
 
     fix thermo_print all print ${out_freq} "$(step) $(time) ..." &
         file thermo.out screen no title "# step time ..."
@@ -25,6 +41,7 @@ Core data structures, called through `parsers.parse`:
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import warnings
 
 import numpy as np
@@ -103,8 +120,24 @@ _HEADER_ALIASES = {
     "cpuleft": "cpuremain",
 }
 
-# Lines LAMMPS may interleave with the thermo table without ending it.
-_INTERLEAVED_PREFIXES = ("WARNING", "SHAKE", "Ewald", "PPPM", "Bond ", "Angle ")
+# Lines LAMMPS may interleave with the thermo table without ending it.  Their
+# numeric continuation lines are told apart by their width, not by a prefix.
+_INTERLEAVED_PREFIXES = ("WARNING", "SHAKE", "Ewald", "PPPM", "Bond ", "Angle ",
+                         "Dihedral ", "Improper ")
+
+# A 'line multi' block opens with a rule carrying the step of the frame:
+#     ---------------- Step     1000 ----- CPU = 12.3456 (sec) ----------------
+_MULTI_RULE = re.compile(r"\s*-{3,}\s*Step\s+(\S+)\s+-{3,}")
+
+# and goes on in 'Keyword = value' pairs, three to a line.  A keyword may carry
+# digits and brackets, as the per-compute ones do ('c_1', 'f_press[2]',
+# 'v_myVar'), and a value is whatever '%-14.8g' prints: plain, in exponent form
+# when it is large or small, and 'nan' or 'inf' when the run has gone wrong.
+_MULTI_PAIR = re.compile(
+    r"([A-Za-z][A-Za-z0-9_/\[\]]*)\s*=\s*"
+    r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[-+]?(?:nan|inf(?:inity)?))",
+    re.IGNORECASE,
+)
 
 
 # What a LAMMPS run leaves in its folder, for whatever wants to find one on
@@ -146,7 +179,12 @@ def read_thermo(
         'units'    : dict  physical dimension -> unit, from the ``units``
                            command echoed in the log.  Empty for the 'lj'
                            style, which is dimensionless.
-        'metadata' : dict  includes 'unit_style', the style itself.
+        'metadata' : dict  includes 'unit_style', the style itself, and
+                           'timestep', the length of a step.
+
+        A run whose thermo_style did not name 'time' still gets a ``"time"``
+        entry, worked out as step x timestep, and 'time_from' in the metadata
+        to say so.  A deck that changes its timestep mid-run gets none.
 
     Notes
     -----
@@ -154,6 +192,7 @@ def read_thermo(
     and the last step of one block is repeated as the first step of the next.
     All blocks are concatenated and a row is dropped when its step equals the
     step of the row immediately before it, so the step axis stays monotonic.
+    Blocks printing different columns are reduced to the columns they share.
     """
     log_path = Path(log_path)
     lines = log_path.read_text(errors="replace").splitlines()
@@ -174,6 +213,10 @@ def read_thermo(
         if np.all(np.isfinite(step)) and np.all(step == np.floor(step)):
             data["step"] = step.astype(np.int64)
 
+    timestep = _read_timestep(lines)
+    if "time" not in data and "step" in data and timestep is not None:
+        data["time"] = np.asarray(data["step"], dtype=float) * timestep
+
     data["units"] = dict(_UNIT_STYLES[unit_style])
     data["metadata"] = {
         "source": str(thermo_path if thermo_path is not None else log_path),
@@ -182,7 +225,10 @@ def read_thermo(
         "unit_style": unit_style,
         "columns": list(columns),
         "n_frames": len(values),
+        "timestep": timestep,
     }
+    if "time" in data and "time" not in columns:
+        data["metadata"]["time_from"] = "step x timestep"
     return data
 
 
@@ -214,6 +260,27 @@ def _read_unit_style(lines: list[str], log_path: Path) -> str:
     return _DEFAULT_UNIT_STYLE
 
 
+def _read_timestep(lines: list[str]) -> float | None:
+    """
+    The length of a step, from the ``timestep`` command echoed in the log.
+
+    A thermo_style has to name 'time' for LAMMPS to print it, and most decks
+    do not bother, so the time axis every analyser and plotter asks for is
+    worked out from the step instead.  That only holds while the step keeps
+    one length: a deck that changes it mid-run gets None, and no time axis,
+    rather than one that is quietly wrong.
+    """
+    lengths = set()
+    for line in lines:
+        tokens = line.split()
+        if len(tokens) >= 2 and tokens[0] == "timestep":
+            try:
+                lengths.add(float(tokens[1]))
+            except ValueError:      # 'timestep ${dt}', left unsubstituted
+                return None
+    return lengths.pop() if len(lengths) == 1 else None
+
+
 def _normalise(name: str) -> str:
     """Map a printed column title onto its thermo_style keyword."""
     key = name.strip().lower()
@@ -230,21 +297,55 @@ def _is_data(tokens: list[str]) -> bool:
     return bool(tokens)
 
 
+def _number(token: str) -> float:
+    """A printed thermo value, nan when LAMMPS wrote something unreadable."""
+    try:
+        return float(token)
+    except ValueError:
+        return float("nan")
+
+
 def _parse_log(
     lines: list[str], log_path: Path, header_only: bool = False
 ) -> tuple[list[str], np.ndarray]:
     """
-    Column names and thermo rows from the log.
+    Column names and thermo rows from the log, in whichever shape it uses.
 
-    A thermo block is recognised by its first row of values: the non-empty
-    line directly above it, with the same number of fields but non-numeric,
-    is the header.  The block then runs until a line that is neither a row of
-    values nor something LAMMPS interleaves (``Loop time of ...``, the next
-    echoed command, an error, ...).
+    Which shape a log uses is settled by the rule a 'line multi' block opens
+    with, which a table never contains; that is a surer sign than trying the
+    table first and falling back, since the run header of a multi log holds
+    lines a table reader could mistake for a row.  Either way the answer is
+    the same: the columns, and one row per frame.
     """
-    columns: list[str] | None = None
+    read = _multi_blocks if any(map(_MULTI_RULE.match, lines)) else _table_blocks
+    blocks = read(lines, header_only)
+    if not blocks:
+        raise RuntimeError(f"No thermo data found in: {log_path}")
+
+    columns, values = _merge_blocks(blocks, log_path)
+    if header_only:
+        return columns, np.empty((0, len(columns)))
+    return columns, values
+
+
+def _table_blocks(
+    lines: list[str], header_only: bool = False
+) -> list[tuple[list[str], list[list[float]]]]:
+    """
+    The thermo blocks of a log written as the default one-row-per-step table.
+
+    A block is recognised by its first row of values: the non-empty line
+    directly above it, with the same number of fields but non-numeric, is the
+    header.  The block then runs until a line that is neither a row of values
+    nor something LAMMPS interleaves (``Loop time of ...``, the next echoed
+    command, an error, ...).  What an interleaved report puts on its own
+    continuation lines is numeric but of the wrong width, so a numeric line
+    that is not a thermo row is stepped over rather than taken to end the
+    block - a SHAKE report in the middle of a run used to truncate it.
+    """
+    blocks: list[tuple[list[str], list[list[float]]]] = []
+    columns: list[str] | None = None       # of the block being read, None outside
     rows: list[list[float]] = []
-    in_block = False
     previous = ""
 
     for line in lines:
@@ -252,34 +353,131 @@ def _parse_log(
         if not tokens:
             continue
 
-        if in_block:
+        if columns is not None:
             if len(tokens) == len(columns) and _is_data(tokens):
                 rows.append([float(t) for t in tokens])
-            elif not line.startswith(_INTERLEAVED_PREFIXES):
-                in_block = False
+            elif not (_is_data(tokens)
+                      or line.lstrip().startswith(_INTERLEAVED_PREFIXES)):
+                blocks.append((columns, rows))
+                columns, rows = None, []
 
         elif len(tokens) >= 2 and _is_data(tokens):
             header = previous.split()
             if len(header) == len(tokens) and not _is_data(header):
-                block_columns = [_normalise(t) for t in header]
-                if columns is None:
-                    columns = block_columns
-                    if header_only:
-                        return columns, np.empty((0, len(columns)))
-                elif block_columns != columns:
-                    raise ValueError(
-                        f"{log_path}: thermo columns change between runs, "
-                        f"{columns} then {block_columns}"
-                    )
-                rows.append([float(t) for t in tokens])
-                in_block = True
+                columns = [_normalise(t) for t in header]
+                rows = [[float(t) for t in tokens]]
+                if header_only:
+                    break
 
         previous = line
 
-    if columns is None or not rows:
-        raise RuntimeError(f"No thermo data found in: {log_path}")
+    if columns is not None:
+        blocks.append((columns, rows))
+    return blocks
+
+
+def _multi_blocks(
+    lines: list[str], header_only: bool = False
+) -> list[tuple[list[str], list[list[float]]]]:
+    """
+    The thermo frames of a log written in 'line multi' blocks.
+
+    One frame is a rule naming the step followed by its 'Keyword = value'
+    pairs; it ends at the next rule or at the first line carrying no pair.
+    Frames printing the same keywords are gathered into one block, so a log of
+    several runs comes back as one block per run, as the table reader gives.
+    """
+    blocks: list[tuple[list[str], list[list[float]]]] = []
+    fields: dict[str, float] | None = None    # of the frame being read
+    step: float | None = None
+
+    def close() -> None:
+        """File the frame just read, if there is one, under its keywords."""
+        nonlocal fields, step
+        if not fields:
+            fields, step = None, None
+            return
+
+        # the built-in 'multi' style prints no Step among its pairs; the rule
+        # above the frame is then the only place the step is written
+        frame = fields if "step" in fields else {"step": step, **fields}
+        columns, row = list(frame), list(frame.values())
+        if blocks and blocks[-1][0] == columns:
+            blocks[-1][1].append(row)
+        else:
+            blocks.append((columns, [row]))
+        fields, step = None, None
+
+    for line in lines:
+        rule = _MULTI_RULE.match(line)
+        if rule:
+            close()
+            if header_only and blocks:
+                return blocks
+            fields, step = {}, _number(rule.group(1))
+            continue
+
+        if fields is None or not line.strip():
+            continue
+
+        pairs = _MULTI_PAIR.findall(line)
+        if not pairs:
+            close()
+            continue
+        for key, value in pairs:
+            fields[_normalise(key)] = _number(value)
+
+    close()
+    return blocks
+
+
+def _merge_blocks(
+    blocks: list[tuple[list[str], list[list[float]]]], log_path: Path
+) -> tuple[list[str], np.ndarray]:
+    """
+    One table out of every thermo block of a log.
+
+    A log of several ``run`` commands holds one block each, normally printing
+    the same columns.  When they do not - a minimisation and an MD run, a
+    ``thermo_style`` changed halfway - the columns they share are kept and the
+    rest reported, which leaves the run readable instead of failing outright.
+    """
+    columns = blocks[0][0]
+    if any(block_columns != columns for block_columns, _ in blocks):
+        columns = _shared_columns(blocks, log_path)
+
+    rows: list[list[float]] = []
+    for block_columns, block_rows in blocks:
+        if block_columns == columns:
+            rows.extend(block_rows)
+            continue
+        index = [block_columns.index(name) for name in columns]
+        rows.extend([row[i] for i in index] for row in block_rows)
 
     return columns, np.array(rows, dtype=float)
+
+
+def _shared_columns(
+    blocks: list[tuple[list[str], list[list[float]]]], log_path: Path
+) -> list[str]:
+    """The columns every block of a log has, in the order the first prints them."""
+    shared = [name for name in blocks[0][0]
+              if all(name in block_columns for block_columns, _ in blocks)]
+    if not shared:
+        raise ValueError(
+            f"{log_path}: the runs in this log share no thermo column: "
+            + ", then ".join(str(c) for c, _ in blocks)
+        )
+
+    dropped = sorted({name for c, _ in blocks for name in c} - set(shared))
+    if dropped:
+        warnings.warn(
+            f"{log_path}: the thermo columns change between runs; keeping "
+            f"the {len(shared)} they share ({', '.join(shared)}) and dropping "
+            f"{', '.join(dropped)}.",
+            stacklevel=5,
+        )
+    return shared
 
 
 def _parse_thermo_values(thermo_path: Path, columns: list[str]) -> np.ndarray:

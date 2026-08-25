@@ -223,6 +223,167 @@ handed over; an orbital goes in `mo=`, and passing one positionally is refused
 rather than quietly ignored.
 
 
+## Band alignment
+Where the band edges of one calculation sit relative to another's, and to the
+vacuum: what a work function, an ionization potential or a valence band offset
+is actually computed from.
+
+A DFT eigenvalue has no absolute meaning — each calculation puts its zero
+wherever its own electrostatics fell — so a VBM from a bulk cell and a vacuum
+level from a slab cannot be subtracted as they stand. What transfers is a band
+edge measured against the **average electrostatic potential of the material
+around it**, and that average is the same quantity in both calculations. The
+whole procedure is: compute that average on each side, subtract, and read
+everything else off.
+
+### The data structure: `d2d/core/electronic.py`
+`ElectrostaticPotential` holds the potential of a calculation and, always, the
+one curve the alignment needs out of it:
+
+* `profile` (N,) the potential averaged over the plane perpendicular to the
+  surface normal, in eV, and `coordinates` (N,) the distance along that normal
+  in Angstrom.
+* `axis` which cell vector the profile runs along, `cell`, `shape`.
+* `grid` (nx, ny, nz) the full array — only when it was asked for, because a
+  converged slab is tens of millions of points.
+* `structure` the atoms the volumetric file carried, as a plain `Structure`.
+
+`height` is the interlayer spacing rather than the length of the cell vector,
+so a sheared cell measures the distance the profile really covers; `shifted(d)`
+is the same potential moved in energy, which is what an alignment does to one.
+An `ElectronicStructure` carries one as `potential`.
+
+### Reading one: `d2d/parsers/cube.py`
+A Gaussian cube belongs to no code, so the format stands on its own next to
+`.xyz` and `.pdb`:
+
+    parse("cube", "potential", {"cube": "run-v_hartree-1_0.cube"})
+    parse("cube", "structure", {"cube": "run-v_hartree-1_0.cube"})   # header only
+    parse("cp2k", "electronic", {"pdos": ..., "hartree": "run-v_hartree-1_0.cube"})
+
+* The file is walked in blocks and the planar average accumulated as it goes,
+  so a few hundred megabytes costs a few seconds and no memory; `keep_grid=True`
+  keeps the whole array when a 3D plot wants it.
+* Units come out canonical — a cube writes Hartree and Bohr (or Angstrom, which
+  it says through the sign of its grid counts), and eV and Angstrom come back.
+* `write_profile(potential, "run.dat")` writes the planar average out as a few
+  kilobytes, and `parse("cube", "potential", {"cube": "run.dat"})` reads it back
+  in a fraction of a second. That `.dat` is the format the plot_hartree_cube.py
+  scripts used, so projections written by those are read here unchanged.
+
+### The procedure: `d2d/analysers/alignment.py`
+Three steps, each its own function so any one can be checked:
+
+    planes = plane_minima(potential)         # where the atomic planes are
+    period = layer_spacing(potential)        # and how far apart
+    smooth = macroscopic_average(potential, period)
+
+    bulk = reference(bulk_potential, method="whole", vbm=-4.31, cbm=-1.61)
+    slab = reference(slab_potential, method="plateau", vacuum="right", fermi=-5.21)
+    lineup = align(bulk, slab)
+    print(lineup.describe())
+
+`reference` reduces one calculation to what the alignment needs. How its
+electrostatic reference is taken is the one real choice, and there are four:
+
+| `method` | the average is | when |
+|---|---|---|
+| `whole` | the mean of the entire cell | a true bulk cell, where it is exact: a neutral periodic cell's planar average integrates to zero, so nothing is chosen by hand |
+| `plateau` | the mean between two atomic planes, `planes=(1, -2)` saying which | the workaday choice for a slab |
+| `window` | the mean over `window=(z0, z1)` in Angstrom | the most transparent one: say where the interior is |
+| `macroscopic` | the [macroscopic average](https://doi.org/10.1103/PhysRevLett.61.734) — the profile convolved with a square window one lattice period wide — read in the middle | when the slab has enough layers for its middle to be bulk-like; insensitive to exactly where the middle is taken, which the other three are not |
+
+`vacuum=` says which face the vacuum level is read from — `'auto'` (the higher
+of the two), `'left'`, `'right'`, `'max'`, a number, or `None` for a cell with
+no vacuum in it. Both faces are always kept: a slab with a dipole across it puts
+the vacuum at a different height on each side, and `dipole` is how far apart.
+The band edges come from `vbm=`/`cbm=`/`fermi=`/`band_gap=`, or from an already
+parsed run with `levels=electronic_structure`.
+
+`align(bulk, slab)` subtracts, and reports every difference that means
+something once the two are on one scale:
+
+    lineup.delta_v                 # the shift onto the bulk's zero — the whole of it
+    lineup.delta_p                 # how far the slab moves the vacuum level
+    lineup.delta_work_function     # which, for two slabs of the same material, is this
+    lineup.fermi_offset            # and how far from that the two really are
+    lineup.ionization_potential    # bulk VBM below the slab's vacuum
+    lineup.electron_affinity       # and its CBM
+    lineup.valence_offset          # the lineup between the two calculations' own edges
+    lineup.conduction_offset
+    lineup.values                  # all of them as plain numbers, for a script
+
+`delta_work_function` is asked two ways depending on what it has. With only the
+potentials it is `delta_p` — two slabs of the same material share an interior,
+so on the common reference their Fermi levels coincide and the whole of the
+change is in where they put the vacuum. Given **both** Fermi levels it is the
+two work functions' difference instead, each taken inside its own calculation
+where the vacuum and the Fermi level are already on one zero and no alignment
+is needed. The two differ by exactly `fermi_offset`, so a `fermi_offset` far
+from zero says the two interiors are not as alike as `delta_p` assumed, or that
+a reference window is in the wrong place. The report says which route it took.
+
+Nothing is required: a side that says nothing about its levels contributes
+nothing to the report rather than raising.
+
+Given raw potentials instead of references, `align` makes them itself, and the
+two sides are told apart by a prefix:
+
+    align(bulk_cube, slab_cube, bulk_method="whole", bulk_vbm=-4.31,
+          slab_method="plateau", slab_vacuum="right")
+
+### Plotting it: `d2d/plotters/alignment.py`
+
+    plot_potential(reference)               # one planar average and its reference
+    plot_alignment(lineup)                  # both, and the levels that follow
+    plot_alignment(lineup, panels="levels", output_file="alignment.png")
+
+    python scripts/band_alignment.py -b bulk-v_hartree-1_0.cube \
+           -s slab-v_hartree-1_0.cube --bulk-vbm -4.31 --bulk-gap 2.70
+    python scripts/band_alignment.py -s slab.cube --profile slab.dat   # cache it
+    python scripts/band_alignment.py -b bulk.dat -s slab.dat -n        # numbers only
+
+The left panel is both planar averages with the shift applied, so the two
+interiors sit on top of each other — **that superposition is the check**: if
+they do not, the numbers underneath mean nothing, and the window the reference
+was taken over is the thing to move.
+
+They are lined up along z as well as in energy, since two calculations rarely
+have the same cell height — a passivator adds to one of them — and drawing each
+from its own zero puts the two slabs side by side instead of on top of each
+other. `origin` says what they are lined up on: `centre` (default) puts z = 0
+at the middle of each cell, where a slab built by hand usually is; `planes` at
+the middle of the atomic planes found, which is where the slab is when it is
+not centred; `cell` leaves each where its own calculation numbered it, which is
+the frame a `window` is typed in. The axis label says which frame is being
+shown.
+
+The right panel is the level diagram: vacuum, CBM and VBM of each side on the
+common scale, with the offsets under it.
+
+### In the window
+`Band alignment` is on the Analysis panel's menu like any other plot. It is the
+one analysis wanting two runs of the *same* kind, so it has two menus rather
+than one: **slab** (the run being aligned) and **bulk** (the reference, and
+optional — with only a slab, its profile is drawn and reduced on its own).
+
+The top row of controls is one group per side — how its reference is taken,
+whatever that method needs to know, and which face its vacuum is read from —
+and then the band edges of both, typed as
+`bulk vbm=-4.31 cbm=-1.61, slab fermi=-5.21`. The bottom row is the drawing:
+which panels, which side is shifted in energy, what the two are lined up on
+along z (`z from`), and whether the atomic planes and the macroscopic average
+are marked. Everything the alignment found goes to the
+panel's summary beside the picture, since there are a dozen numbers and the
+picture is the check that they mean anything.
+
+Each potential in the folder is offered as a run of its own (see *Detection*),
+so two slabs written side by side are both on both menus and choosing one is
+what reads it. Two calculations in two folders work as well: a run already read
+stays loaded when the folder being looked at changes, so the second joins the
+first rather than replacing it.
+
+
 ## Saving a parsed run: `d2d/writers/`
 Parsing a 100 MB trajectory takes seconds, and a project that opens it in five
 places pays that five times. So a core data structure can be written out as it
@@ -330,15 +491,31 @@ then how many files matched, then the most recent. A parser none of whose
 required files are present is not offered at all, so a lone `.pdb` does not
 make a folder a Bader analysis.
 
-A role is filled by the most recently written file its patterns match, which
-is a guess, and a run that wrote five `.pdb` is where it goes wrong.
-`role_files(folder, software, structure, role)` gives all of them, newest
-first — what the guess chose between — so that whatever offers a way of
+**A folder need not be one run.** A passivation study writes the potential of
+both slabs side by side, and a folder of two `.ener` files is two runs, so
+each file that can play a parser's *main* role — the first it requires, or its
+first of all when it requires none — is offered as a run of its own, newest
+first:
+
+    cube potential - passivated-v_hartree-1_0.cube
+    cube potential - pristine-v_hartree-1_0.cube
+
+Only the main role is varied. One candidate per file of *every* role at once
+would be their product, and a folder of five `.pdos` and three `.out` is not
+fifteen runs; every other role is filled by the most recently written file its
+patterns match. That is a guess, and a run that wrote five `.pdb` is where it
+goes wrong: `role_files(folder, software, structure, role)` gives all of them,
+newest first — what the guess chose between — so that whatever offers a way of
 changing it (the window's `Change files…`, see *Analysis*) can say what else
 was there.
 
-A folder is one run for now: only the files sitting in it are considered
-(and its `.d2d` folder), not what its subfolders hold.
+`*.xyz` cannot tell a folder of several runs from a folder of one run's
+frames, so `most=` (25 by default) caps how many runs one parser may be
+offered as, dropping the oldest. `detect_one` and the workflows still take the
+newest, as they always did.
+
+Only the files sitting in the folder are considered (and its `.d2d` folder),
+not what its subfolders hold.
 
 ### Saved runs are preferred
 A run already parsed and saved (see *Saving a parsed run*) is offered before
@@ -744,10 +921,23 @@ Analysis(key="bands", label="Band structure", structures=("electronic",),
 changes what the numbers are, and to `plotting` when it only changes how they
 are drawn. Both widgets answer `refresh(dataset)` and `values()`.
 
+A slot is called after the structure it takes, which is enough until two of
+them take the same one — a band alignment wants two potentials, and neither
+the menus nor the drawing call can tell them apart by kind. Then `names` gives
+each slot a name of its own, and that is what it is called on screen, in
+`optional`, and as its key in `runs`:
+
+```python
+Analysis(key="alignment", label="Band alignment",
+         structures=("potential", "potential"), names=("slab", "bulk"),
+         optional=("bulk",), processing=AlignmentProcessing,
+         plotting=AlignmentPlotting, run=draw_alignment)
+```
+
     run(figure, runs, values) -> Outcome
 
-`runs` is one read run per core data structure, `values` is both rows of
-controls together, and `Outcome` carries the page's HTML when the analysis
+`runs` is one read run per core data structure — or per slot name, when the
+slots were named — `values` is both rows of controls together, and `Outcome` carries the page's HTML when the analysis
 draws one (`canvas="page"`), what it found in words, and how to write out
 anything it made. Library plotters take `figure=` or return their HTML, and in
 both cases neither show nor save anything themselves. A panel holds a figure

@@ -42,6 +42,7 @@ class ElectronicStructure:
 
     band_structure: "BandStructure | None" = None
     dos: "DensityOfStates | None" = None
+    potential: "ElectrostaticPotential | None" = None   # planar-averaged electrostatic potential
 
     chiral_descriptors: "ChiralDescriptors | None" = None
 
@@ -211,3 +212,115 @@ class DensityOfStates:
             projected={k: v.copy() for k, v in self.projected.items()},
             fermi_energy=0.0,
         ) 
+
+@dataclass
+class ElectrostaticPotential:
+    """
+    The electrostatic potential of a calculation on its real-space grid, and
+    the planar average that band alignment is actually done with.
+
+    A code writes this as a volumetric file - a CP2K `-v_hartree-1_0.cube`, a
+    VASP LOCPOT - and what the alignment needs out of it is one curve: the
+    potential averaged over the plane perpendicular to the surface normal,
+    against the distance along that normal. That curve is `profile`, and it is
+    always here; the full three-dimensional `grid` is only kept when it was
+    asked for, because a converged slab is tens of millions of points.
+
+    Everything is canonical: `profile` in eV, `coordinates` in Angstrom.
+    """
+
+    profile: np.ndarray                     # (N,) planar-averaged potential, eV
+    coordinates: np.ndarray                 # (N,) distance along `axis`, Angstrom
+    axis: int = 2                           # cell vector the profile runs along
+    cell: np.ndarray | None = None          # (3, 3) Angstrom, rows = A, B, C
+    shape: tuple | None = None              # (nx, ny, nz) of the original grid
+    grid: np.ndarray | None = None          # (nx, ny, nz) potential in eV, when kept
+    structure: Structure | None = None      # the atoms the volumetric file carried
+    name: str = ""                          # what to call this one in a plot
+    metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.profile = np.asarray(self.profile, dtype=float).ravel()
+        self.coordinates = np.asarray(self.coordinates, dtype=float).ravel()
+        if len(self.profile) != len(self.coordinates):
+            raise ValueError(
+                f"the profile has {len(self.profile)} points and the "
+                f"coordinates {len(self.coordinates)}; they describe the "
+                f"same curve and must be the same length"
+            )
+        if self.cell is not None:
+            self.cell = np.asarray(self.cell, dtype=float).reshape(3, 3)
+        if self.shape is not None:
+            self.shape = tuple(int(n) for n in self.shape)
+
+    @property
+    def n_points(self) -> int:
+        return len(self.profile)
+
+    @property
+    def spacing(self) -> float:
+        """Distance between two neighbouring points of the profile, Angstrom."""
+        return self.height / self.n_points
+
+    @property
+    def height(self) -> float:
+        """
+        How far the cell reaches along the profile, Angstrom.
+
+        The averaging plane is the one spanned by the two *other* cell vectors,
+        so the distance the profile runs over is the component of `axis`'s own
+        vector along the normal to that plane - the interlayer spacing, not the
+        length of the vector, which for a sheared cell is longer.
+        """
+        if self.cell is not None:
+            others = [i for i in range(3) if i != self.axis]
+            normal = np.cross(self.cell[others[0]], self.cell[others[1]])
+            norm = np.linalg.norm(normal)
+            if norm > 0:
+                return abs(float(self.cell[self.axis] @ (normal / norm)))
+        # no cell: the coordinates are all there is, and they stop one step
+        # short of the far edge because the grid is periodic
+        if self.n_points < 2:
+            return float(self.coordinates[-1]) if self.n_points else 0.0
+        step = float(self.coordinates[1] - self.coordinates[0])
+        return float(self.coordinates[-1] - self.coordinates[0]) + step
+
+    def planar_average(self, axis: int | None = None) -> "ElectrostaticPotential":
+        """
+        The same potential averaged along another axis, from the kept `grid`.
+
+        Raises if the grid was not kept - re-read the volumetric file with the
+        axis you want instead, which is cheaper than keeping it.
+        """
+        axis = self.axis if axis is None else int(axis)
+        if self.grid is None:
+            raise ValueError(
+                "the full grid was not kept, so the average can only be taken "
+                "along the axis it was read with; read the file again with "
+                f"axis={axis} (or keep_grid=True)"
+            )
+        others = tuple(i for i in range(3) if i != axis)
+        profile = self.grid.mean(axis=others)
+        moved = ElectrostaticPotential(
+            profile=profile,
+            coordinates=np.zeros(len(profile)),
+            axis=axis, cell=self.cell, shape=self.shape, grid=self.grid,
+            structure=self.structure, name=self.name,
+            metadata=dict(self.metadata),
+        )
+        moved.coordinates = np.arange(len(profile)) * moved.spacing
+        return moved
+
+    def shifted(self, delta: float) -> "ElectrostaticPotential":
+        """The same potential moved by `delta` eV, as an alignment moves one."""
+        return ElectrostaticPotential(
+            profile=self.profile + float(delta),
+            coordinates=self.coordinates.copy(),
+            axis=self.axis,
+            cell=None if self.cell is None else self.cell.copy(),
+            shape=self.shape,
+            grid=None if self.grid is None else self.grid + float(delta),
+            structure=self.structure,
+            name=self.name,
+            metadata={**self.metadata, "shifted_by": float(delta)},
+        )

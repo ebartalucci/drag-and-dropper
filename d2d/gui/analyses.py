@@ -55,11 +55,14 @@ from PyQt5.QtWidgets import (
 
 from ..analysers.rashba import rashba_split
 from ..analysers.spin_texture import spin_texture
+from ..analysers.alignment import align, plane_minima, reference
 from ..plotters import (
+    build_alignment_figure,
     build_bandstructure_figure,
     build_dos_figure,
     build_spin_texture_figure,
     overlay_rashba_fit,
+    build_potential_figure,
     plot_charges,
     plot_levels,
     plot_orbital,
@@ -73,6 +76,7 @@ from ..plotters.charges import (
     is_electron_count,
     protons_from_text,
 )
+from ..plotters.alignment import ORIGINS
 from ..plotters.molecule3d import STYLES, render_side_plot
 from ..workflows import average_volume_snapshots, check_convergence
 
@@ -95,6 +99,12 @@ class Analysis:
     for a slot that takes exactly that, ('structure', 'trajectory') for one
     that takes either - a 3D view draws a Structure and just as well one frame
     of a Trajectory. A slot named in `optional` may be left empty.
+
+    A slot is called after the structure it takes, which is enough until two
+    of them take the same one - a band alignment wants two potentials, and
+    neither the menus nor the drawing call can tell them apart by kind. Then
+    `names` gives each slot a name of its own, and that is what it is called
+    on screen, in `optional`, and as its key in `runs`.
     """
 
     key: str
@@ -102,6 +112,7 @@ class Analysis:
     structures: tuple            # a slot per run it needs, main first
     run: Callable                # (figure, runs, values) -> Outcome
     optional: tuple = ()         # of those slots, the ones it can do without
+    names: tuple = ()            # what each slot is called, when its kind will not do
     processing: type | None = None   # QWidget: refresh(dataset), values()
     plotting: type | None = None
     canvas: str = "figure"       # "figure" for matplotlib, "page" for HTML
@@ -114,6 +125,22 @@ class Analysis:
     def needs(self, structure: str) -> bool:
         """Whether a run of this kind is one this analysis could use."""
         return any(structure in takes(slot) for slot in self.structures)
+
+    def name_of(self, index: int) -> str:
+        """What one slot is called on screen: its own name, or its kind."""
+        if index < len(self.names):
+            return self.names[index]
+        return slot_name(self.structures[index])
+
+    def slot_key(self, index: int, structure: str) -> str:
+        """
+        What the run in one slot is called in `runs`.
+
+        The structure it turned out to be, which is what an analysis taking
+        either a structure or a trajectory looks at - unless the slots were
+        given names, which is the case that structure alone cannot serve.
+        """
+        return self.names[index] if index < len(self.names) else structure
 
 
 def takes(slot) -> tuple:
@@ -1365,6 +1392,329 @@ def draw_spin_texture(figure, runs, values) -> Outcome:
         summary=f"{sl.n_points} k-points on the "
                 f"E−E_F={values['st_energy']:+.3f} eV shell ({where})"
     )
+# --- band alignment --------------------------------------------------------
+
+# how each side's electrostatic reference can be taken, and what its "where"
+# box then means. The wording is the analyser's; see analysers.alignment.
+_METHOD_HELP = {
+    "whole": ("(the whole cell)",
+              "the mean of the entire cell - exact for a true bulk cell, "
+              "whose planar average integrates to zero, and meaningless for a "
+              "slab, whose mean is whatever fraction of it happens to be vacuum"),
+    "plateau": ("1:-2",
+                "the mean between two atomic planes, given as their indices: "
+                "1:-2 drops the outermost plane on each side, which is the "
+                "surface rather than the interior"),
+    "window": ("z0:z1 in Å",
+               "the mean over a stretch of the cell, in Angstrom - the most "
+               "transparent choice: say where the interior is"),
+    "macroscopic": ("z0:z1, or empty",
+                    "the macroscopic average - the profile convolved with a "
+                    "square window one lattice period wide, the period "
+                    "measured from the profile itself - read over this "
+                    "stretch, or between planes 1:-2 when it is left empty"),
+}
+
+_VACUUM_HELP = (
+    "where the vacuum level is read: the higher of the two faces (auto), one "
+    "face by name, the highest point of the profile wherever it falls (max), "
+    "or nothing at all for a cell with no vacuum in it. A slab with a dipole "
+    "across it puts the vacuum at a different height on each face, and which "
+    "one matters depends on which face the electron leaves from"
+)
+
+LEVELS_HELP = (
+    "the band edges of each side, in eV on its own calculation's zero: "
+    "'bulk vbm=-4.31 cbm=-1.61, slab fermi=-5.21'. Any of vbm, cbm, fermi and "
+    "gap, for either side; given fermi and gap and no vbm, the Fermi level is "
+    "taken to sit at the valence band maximum. Leave it empty for the "
+    "potentials alone - the shift and the vacuum levels need no band edges"
+)
+
+
+class SideOptions(QWidget):
+    """
+    How one side's electrostatic reference is taken: the method, whatever that
+    method needs to know, and where its vacuum level is read.
+
+    The middle box means something different for each method - plane indices,
+    a stretch of the cell in Angstrom, nothing at all - so it says what it
+    wants rather than being labelled once and for all.
+    """
+
+    def __init__(self, name: str, method: str = "plateau", parent=None):
+        super().__init__(parent)
+        self.name = name
+
+        self.method = QComboBox()
+        self.method.addItems(list(_METHOD_HELP))
+        self.method.setCurrentText(method)
+        self.method.setMaximumWidth(110)
+        self.method.currentTextChanged.connect(self._on_method_changed)
+
+        self.where = QLineEdit()
+        self.where.setMaximumWidth(84)
+
+        self.vacuum = QComboBox()
+        self.vacuum.addItems(["auto", "left", "right", "max", "none"])
+        self.vacuum.setMaximumWidth(76)
+        self.vacuum.setToolTip(_VACUUM_HELP)
+
+        caption = QLabel(name)
+        caption.setStyleSheet("color:#555")
+
+        # what the run in this slot turned out to look like, appended to the
+        # tooltip; kept apart from it so that refreshing rebuilds the tooltip
+        # rather than growing it
+        self.note = ""
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(caption)
+        layout.addWidget(self.method)
+        layout.addWidget(self.where)
+        layout.addWidget(self.vacuum)
+        self._on_method_changed(self.method.currentText())
+
+    def _on_method_changed(self, method: str) -> None:
+        """Say what the middle box is for, now that it is for something else."""
+        placeholder, help_text = _METHOD_HELP[method]
+        self.where.setPlaceholderText(placeholder)
+        self.where.setEnabled(method != "whole")
+        self.method.setToolTip(help_text)
+        self.where.setToolTip(help_text + self.note)
+
+    def describe(self, potential) -> None:
+        """
+        Say, in the tooltip, what this run's profile actually looks like - how
+        far it runs and how many atomic planes are in it, which is what the
+        two boxes are asking about.
+        """
+        self.note = ""
+        if potential is not None:
+            planes = len(plane_minima(potential))
+            self.note = (f"\n\nthis run runs 0 to {potential.height:.1f} Å"
+                         + (f", with {planes} atomic planes in it"
+                            if planes else ", and no atomic plane was found"))
+        self._on_method_changed(self.method.currentText())
+
+    def values(self) -> dict:
+        method = self.method.currentText()
+        where = self.where.text().strip()
+        kind = int if method == "plateau" else float
+        pair = _pair(where, kind, f"the {self.name} {method} range") if where else None
+        return {
+            "method": method,
+            "window": pair if method in ("window", "macroscopic") else None,
+            "planes": pair if method == "plateau" and pair else (1, -2),
+            "vacuum": None if self.vacuum.currentText() == "none"
+                      else self.vacuum.currentText(),
+        }
+
+
+def _pair(text: str, kind, what: str) -> tuple:
+    """A 'lo:hi' box as a pair of numbers."""
+    parts = text.replace(",", ":").replace("..", ":").split(":")
+    if len(parts) != 2:
+        raise ValueError(f"{what} is two values, 'lo:hi'; got {text!r}")
+    try:
+        return kind(parts[0]), kind(parts[1])
+    except ValueError:
+        raise ValueError(
+            f"{what} is two {kind.__name__}s, 'lo:hi'; got {text!r}"
+        ) from None
+
+
+class AlignmentProcessing(Options):
+    """
+    What the alignment is worked out from: how each side's electrostatic
+    reference is taken, and what each one says about its own band edges.
+
+    All of it changes the numbers rather than the drawing, which is why it is
+    on this row: the shift between the two calculations is nothing but the
+    difference between the two references, so choosing them *is* the analysis.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        # a slab averages over its interior, a bulk cell over the whole of
+        # itself - which is the usual pairing, and either can be changed
+        self.slab = SideOptions("slab", "plateau")
+        self.bulk = SideOptions("bulk", "whole")
+
+        # typed rather than picked: four numbers per side, and which of them a
+        # run knows is up to the run
+        self.levels = QLineEdit()
+        self.levels.setPlaceholderText("(the potentials alone)")
+        self.levels.setToolTip(LEVELS_HELP)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.slab)
+        layout.addSpacing(8)
+        layout.addWidget(self.bulk)
+        layout.addSpacing(8)
+        layout.addWidget(QLabel("levels"))
+        layout.addWidget(self.levels, 1)
+
+    def refresh(self, dataset) -> None:
+        """
+        The main run was chosen: say how long its profile is.
+
+        Only the slab side: the panel refreshes its controls from the run in
+        the first slot, which is the one always filled.
+        """
+        self.slab.describe(getattr(dataset, "data", None))
+
+    def values(self) -> dict:
+        return {
+            "sides": {"slab": self.slab.values(), "bulk": self.bulk.values()},
+            "levels": _levels(self.levels.text()),
+        }
+
+
+def _levels(text: str) -> dict:
+    """
+    The band edges a line of text gives: {side: {'vbm': ..., 'fermi': ...}}.
+
+    'bulk vbm=-4.31 cbm=-1.61, slab fermi=-5.21 gap=2.85' - a side, then any
+    of its levels in eV. Colons are allowed in place of equals signs, since
+    both are natural to type.
+    """
+    wanted = {"vbm", "cbm", "fermi", "gap"}
+    levels: dict = {}
+    for entry in text.replace(";", ",").split(","):
+        fields = entry.replace("=", " ").replace(":", " ").split()
+        if not fields:
+            continue
+        side = fields[0].lower()
+        if side not in ("bulk", "slab") or len(fields) < 3:
+            raise ValueError(
+                f"a level is a side and what it knows, as in "
+                f"'bulk vbm=-4.31 cbm=-1.61'; {entry.strip()!r} is neither"
+            )
+        for name, value in zip(fields[1::2], fields[2::2]):
+            name = name.lower()
+            if name not in wanted:
+                raise ValueError(
+                    f"a side knows its {', '.join(sorted(wanted))}, not its "
+                    f"{name!r}"
+                )
+            try:
+                levels.setdefault(side, {})[
+                    "band_gap" if name == "gap" else name] = float(value)
+            except ValueError:
+                raise ValueError(
+                    f"{side} {name} is a number in eV, not {value!r}"
+                ) from None
+    return levels
+
+
+class AlignmentPlotting(Options):
+    """What the alignment looks like once it is worked out."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(the two runs are named by default)")
+
+        self.panels = QComboBox()
+        self.panels.addItems(["both", "profiles", "levels"])
+        self.panels.setMaximumWidth(92)
+        self.panels.setToolTip(
+            "what to draw: the potentials and the level diagram, or one of them"
+        )
+
+        self.shift = QComboBox()
+        self.shift.addItems(["slab", "bulk", "none"])
+        self.shift.setMaximumWidth(76)
+        self.shift.setToolTip(
+            "which side is moved onto the other's zero for the drawing. "
+            "'none' leaves both where their own calculation put them, which "
+            "is what shows how far apart they were to begin with"
+        )
+
+        self.origin = QComboBox()
+        self.origin.addItems(list(ORIGINS))
+        self.origin.setMaximumWidth(84)
+        self.origin.setToolTip(
+            "what the two are lined up on along z, their cells rarely being "
+            "the same height - a passivator adds to one of them, and drawing "
+            "each from its own zero puts the two slabs side by side rather "
+            "than on top of each other. 'centre' is the middle of each cell, "
+            "'planes' the middle of the atomic planes found, and 'cell' "
+            "leaves each where its own calculation numbered it - which is the "
+            "frame the range boxes above are typed in"
+        )
+
+        self.planes = QCheckBox("planes")
+        self.planes.setChecked(True)
+        self.planes.setToolTip("mark the atomic planes found in each profile")
+
+        self.macroscopic = QCheckBox("macroscopic")
+        self.macroscopic.setChecked(True)
+        self.macroscopic.setToolTip(
+            "draw the macroscopic average of a side that was referenced with "
+            "one; it has none otherwise"
+        )
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("title"))
+        layout.addWidget(self.title, 1)
+        layout.addWidget(QLabel("draw"))
+        layout.addWidget(self.panels)
+        layout.addWidget(QLabel("shift"))
+        layout.addWidget(self.shift)
+        layout.addWidget(QLabel("z from"))
+        layout.addWidget(self.origin)
+        layout.addWidget(self.planes)
+        layout.addWidget(self.macroscopic)
+
+    def values(self) -> dict:
+        return {
+            "title": self.title.text().strip() or None,
+            "panels": self.panels.currentText(),
+            "shift": self.shift.currentText(),
+            "origin": self.origin.currentText(),
+            "show_planes": self.planes.isChecked(),
+            "macroscopic": self.macroscopic.isChecked(),
+        }
+
+
+def draw_alignment(figure, runs, values) -> Outcome:
+    """
+    Line the two potentials up, or - with only one chosen - draw that one and
+    say what it was reduced to.
+
+    The numbers go to the panel's summary rather than onto the picture: there
+    are a dozen of them, and the picture is the check that they mean anything.
+    """
+    made = {}
+    for which in ("slab", "bulk"):
+        dataset = runs.get(which)
+        if dataset is not None:
+            made[which] = reference(dataset.data, name=dataset.name,
+                                    **values["sides"][which],
+                                    **values["levels"].get(which, {}))
+
+    if "bulk" not in made:
+        build_potential_figure(
+            made["slab"], figure=figure, title=values["title"],
+            show_planes=values["show_planes"],
+            macroscopic=values["macroscopic"],
+        )
+        return Outcome(summary=made["slab"].describe())
+
+    lineup = align(made["bulk"], made["slab"])
+    build_alignment_figure(
+        lineup, figure=figure, title=values["title"], panels=values["panels"],
+        shift=values["shift"], origin=values["origin"],
+        show_planes=values["show_planes"], macroscopic=values["macroscopic"],
+    )
+    return Outcome(summary=lineup.describe())
 
 
 # --- the workflows ---------------------------------------------------------
@@ -1538,6 +1888,16 @@ ANALYSES = [
         structures=("electronic",),
         processing=SpinTextureProcessing,
         run=draw_spin_texture,
+    ),
+    Analysis(
+        key="alignment",
+        label="Band alignment",
+        structures=("potential", "potential"),
+        names=("slab", "bulk"),
+        optional=("bulk",),
+        processing=AlignmentProcessing,
+        plotting=AlignmentPlotting,
+        run=draw_alignment,
     ),
     Analysis(
         key="dos",

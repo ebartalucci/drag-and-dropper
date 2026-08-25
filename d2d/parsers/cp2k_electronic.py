@@ -6,6 +6,7 @@ dependency the original scripts used.
 
     parse("cp2k", "electronic", {"bands": "run.bs", "out": "run.out"})
     parse("cp2k", "electronic", {"pdos": "run/pdos"})   # a folder of .pdos
+    parse("cp2k", "electronic", {"hartree": "run-v_hartree-1_0.cube"})
 
 The `.bs` file gives fractional k-points only, so the k-path distances need the
 cell: it is read from the CP2K `.out` automatically (the `CELL| Vector` lines),
@@ -13,6 +14,10 @@ or passed in as `cell=`. The `.pdos` files are discrete KS eigenvalues with
 per-orbital projections; they are stored as-is (Fermi-referenced, in eV) and
 Gaussian-smeared at plot time - the smearing after Juan Garcia's CP2K
 get-smearing-pdos.py, kept in d2d.analysers.dos.
+
+The `hartree` file is the electrostatic potential cube CP2K writes when asked
+for V_HARTREE_CUBE; it is read by `parsers.cube` into the planar average that
+`analysers.alignment` lines two calculations up with.
 
 `organize_pdos(run_dir)` gathers a run's scattered `.pdos` files into a single
 `<run_dir>/pdos/` folder, which is what `read_pdos` then reads.
@@ -25,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import cube
 from ..core.electronic import (
     BandStructure,
     DensityOfStates,
@@ -365,23 +371,30 @@ def organize_pdos(run_dir, move: bool = True) -> Path:
 # ------------------------------------------------------------------- electronic
 
 
-def electronic(bands=None, pdos=None, out=None, cell=None, *,
-               convert_units: bool = True) -> ElectronicStructure:
+def electronic(bands=None, pdos=None, out=None, cell=None, hartree=None, *,
+               convert_units: bool = True, axis: int | str = 2) -> ElectronicStructure:
     """
-    A CP2K run's electronic structure: its band structure and/or projected DOS,
-    whichever files are given, in one ElectronicStructure. This is what
-    `parse("cp2k", "electronic", ...)` calls and what the GUI's band-structure
-    and DOS analyses draw.
+    A CP2K run's electronic structure: its band structure, its projected DOS
+    and/or its electrostatic potential, whichever files are given, in one
+    ElectronicStructure. This is what `parse("cp2k", "electronic", ...)` calls
+    and what the GUI's band-structure and DOS analyses draw.
+
+    `hartree` is a V_HARTREE_CUBE, read into the planar average
+    `analysers.alignment` works from; `axis` says which cell vector that
+    average runs along, the surface normal of a slab.
 
     `convert_units` is accepted for a uniform parser signature; the `.bs` file is
     already in eV and the `.pdos` energies are converted from Hartree on read.
     """
-    if bands is None and pdos is None:
-        raise ValueError("cp2k.electronic needs a 'bands' and/or a 'pdos' input.")
+    if bands is None and pdos is None and hartree is None:
+        raise ValueError(
+            "cp2k.electronic needs a 'bands', 'pdos' and/or 'hartree' input."
+        )
 
     band_structure = read_band_structure(bands, out=out, cell=cell) if bands else None
     density = read_pdos(pdos) if pdos else None
     fermi = density.fermi_energy if density is not None else None
+    hartree = cube.potential(hartree, axis=axis) if hartree else None
 
     spin_type = None
     if band_structure is not None and band_structure.eigenvalues.shape[0] == 2:
@@ -394,6 +407,7 @@ def electronic(bands=None, pdos=None, out=None, cell=None, *,
         energy=None,
         band_structure=band_structure,
         dos=density,
+        potential=hartree,
         fermi_level=fermi,
         spin_type=spin_type,
         metadata={"code": "CP2K"},

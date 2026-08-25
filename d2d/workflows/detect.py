@@ -18,8 +18,12 @@ called, in a `FILES` table next to the reader that takes them (see
 means writing its parser and its patterns in the same file, and touching
 nothing here.
 
-A folder is one run, for now: what is offered comes from the files sitting in
-it, not from what its subfolders hold.
+What is offered comes from the files sitting in the folder, not from what its
+subfolders hold. A folder need not be one run, though: a passivation study
+writes the potential of both slabs side by side, and a folder of two '.ener'
+files is two runs, so each file that can play a parser's main role is offered
+as a run of its own - `most` says how many, before a folder of five hundred
+frames becomes five hundred entries in a menu.
 """
 from __future__ import annotations
 
@@ -32,6 +36,11 @@ from ..parsers import PARSERS, file_patterns, file_roles
 # A saved run - what `writers.save` wrote - is offered before the files it was
 # made from: it holds the same thing and loads in a fraction of the time.
 SAVED = "d2d"
+
+# How many runs one parser may be offered as out of one folder. A folder of
+# several runs should offer each; a folder of an MD run's frames should not
+# offer one entry per frame, and '*.xyz' cannot tell the two apart.
+MOST = 25
 
 
 @dataclass
@@ -76,7 +85,7 @@ class Candidate:
 
 
 def detect(folder, structure: str | None = None, *,
-           saved_first: bool = True) -> list[Candidate]:
+           saved_first: bool = True, most: int = MOST) -> list[Candidate]:
     """
     Everything this folder could be read as, best first.
 
@@ -92,6 +101,11 @@ def detect(folder, structure: str | None = None, *,
         Offer a saved run before the files it was made from (default). False
         leaves it in the list but ranked with the rest, which is what 'parse
         the run again' means when a run has grown since it was saved.
+    most
+        How many runs one parser may be offered as, newest first. A folder
+        holding several runs of a kind offers each of them, and this is what
+        stops a folder of five hundred '.xyz' frames offering five hundred;
+        the ones left out are the oldest, and `role_files` still knows them.
 
     Returns
     -------
@@ -111,9 +125,7 @@ def detect(folder, structure: str | None = None, *,
     for (software, builds) in sorted(PARSERS):
         if wanted is not None and builds != wanted:
             continue
-        candidate = _match(folder, software, builds, entries)
-        if candidate is not None:
-            found.append(candidate)
+        found.extend(_matches(software, builds, entries, most))
 
     return sorted(found, key=lambda c: _rank(c, saved_first), reverse=True)
 
@@ -190,40 +202,95 @@ def _entries(folder: Path) -> list[tuple[str, Path, float]]:
     return found
 
 
-def _match(folder: Path, software: str, structure: str, entries) -> Candidate | None:
+def _matches(software: str, structure: str, entries, most: int) -> list[Candidate]:
     """
-    The files of this folder that fit one parser, or None when none do.
+    Every way this folder's files fit one parser; empty when none do.
 
-    A role is filled by the most recently written file matching one of its
-    patterns, so a run written over an older one is the one found. A parser
-    none of whose required files are here is not a candidate at all: a lone
-    '.pdb' does not make a folder a wavefunction analysis.
+    The parser's main file - the first it requires, or its first of all when
+    it requires none - is offered once per file that can play it, newest
+    first, because a folder holding two runs of a kind holds two runs. Every
+    other role is filled by the most recently written file matching it, so a
+    run written over an older one is the one found.
+
+    Only the main role is varied. One candidate per file of every role at once
+    would be their product, and a folder of five '.pdos' and three '.out' is
+    not fifteen runs; a role with several files of its own is still a guess,
+    and `role_files` is still what corrects it.
+
+    A parser none of whose required files are here is not a candidate at all:
+    a lone '.pdb' does not make a folder a wavefunction analysis.
     """
     patterns = file_patterns(software, structure)
     if not patterns:
-        return None
+        return []
 
     roles = file_roles(software, structure)
-    files, missing, specificity = {}, [], 0
+    main = _main_role(roles, patterns)
 
+    # every role but the main one, filled once and shared by all the candidates
+    shared, absent, specificity = {}, [], 0
     for role, required in roles.items():
+        if role == main:
+            continue
         best, matched = _newest(entries, patterns.get(role))
         if best is not None:
-            files[role] = best
+            shared[role] = best
             specificity += _specificity(matched)
         elif required:
-            missing.append(role)
+            absent.append(role)
 
+    options = _every(entries, patterns.get(main))[:most] if main else []
     needed = [role for role, required in roles.items() if required]
-    if not files or (needed and all(role in missing for role in needed)):
-        return None
-    return Candidate(software, structure, files, missing, specificity)
+
+    found = []
+    for path, matched in options or [(None, "")]:
+        files = dict(shared)
+        missing = list(absent)
+        if path is None:
+            if main is not None and roles.get(main):
+                missing.append(main)
+        else:
+            files[main] = path
+
+        if not files or (needed and all(role in missing for role in needed)):
+            continue
+        found.append(Candidate(
+            software, structure, files,
+            [role for role in roles if role in set(missing)],   # in role order
+            specificity + (_specificity(matched) if path is not None else 0),
+        ))
+    return found
+
+
+def _main_role(roles: dict[str, bool], patterns: dict) -> str | None:
+    """
+    The role whose file says which run this is.
+
+    The first one the parser requires - the '.ener' of a CP2K thermodynamics,
+    the cube of a potential - or its first file of all when it requires none,
+    as the electronic parsers do, every one of whose files is optional.
+    """
+    for role, required in roles.items():
+        if required and patterns.get(role):
+            return role
+    return next((role for role in roles if patterns.get(role)), None)
 
 
 def _newest(entries, patterns) -> tuple[Path | None, str]:
     """The most recently written file matching these, and what matched it."""
+    found = _every(entries, patterns)
+    return found[0] if found else (None, "")
+
+
+def _every(entries, patterns) -> list[tuple[Path, str]]:
+    """
+    Every file matching these, newest first, with the pattern that matched it.
+
+    Newest first because that is the order the guessing prefers them in: the
+    first is the one a parser wanting only one of them takes.
+    """
     if not patterns:
-        return None, ""
+        return []
     if isinstance(patterns, str):
         patterns = (patterns,)
 
@@ -233,10 +300,8 @@ def _newest(entries, patterns) -> tuple[Path | None, str]:
         if fits:
             matching.append((when, str(path), max(fits, key=_specificity)))
 
-    if not matching:
-        return None, ""
-    when, path, pattern = max(matching)
-    return Path(path), pattern
+    return [(Path(path), pattern)
+            for _, path, pattern in sorted(matching, reverse=True)]
 
 
 def _specificity(pattern: str) -> int:

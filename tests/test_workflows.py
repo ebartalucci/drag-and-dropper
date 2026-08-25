@@ -129,6 +129,76 @@ def test_the_newest_file_is_the_one_taken(tmp_path):
     assert detect_one(folder, "thermodynamics").files["ener"].name == "new-1.ener"
 
 
+def test_a_folder_of_several_runs_offers_each_of_them(tmp_path):
+    """
+    A folder need not be one run. Two '.ener' side by side are two runs, and
+    a menu offering only the newer of them cannot be asked for the other.
+    """
+    folder = folder_with(tmp_path, "first-1.ener", "second-1.ener")
+    _age(folder / "first-1.ener")
+
+    found = [c for c in detect(folder, "thermodynamics") if c.software == "cp2k"]
+
+    assert [c.files["ener"].name for c in found] == ["second-1.ener",
+                                                     "first-1.ener"]
+    # newest first, which is the one anything wanting a single run takes
+    assert detect_one(folder, "thermodynamics").files["ener"].name == "second-1.ener"
+
+
+def test_only_the_main_file_makes_a_run_of_its_own(tmp_path):
+    """
+    One candidate per file of *every* role would be their product, and a
+    folder of two logs and two thermo files is not four runs. The main file -
+    the first the parser requires - is what a run is counted by; the rest are
+    filled with the newest match, as they always were, and `role_files` is
+    what corrects that guess.
+    """
+    folder = folder_with(tmp_path, "log.first", "log.second",
+                         "old.thermo.out", "new.thermo.out")
+    _age(folder / "old.thermo.out")
+
+    found = [c for c in detect(folder, "thermodynamics") if c.software == "lammps"]
+
+    assert len(found) == 2
+    assert {c.files["log"].name for c in found} == {"log.first", "log.second"}
+    assert {c.files["thermo"].name for c in found} == {"new.thermo.out"}
+
+
+def test_a_folder_of_frames_does_not_become_a_folder_of_menus(tmp_path):
+    """
+    '*.xyz' cannot tell a folder of several runs from a folder of one run's
+    frames, so how many a parser may be offered as is capped rather than
+    guessed at. The ones left out are the oldest.
+    """
+    folder = folder_with(tmp_path, *[f"frame_{i:03d}.xyz" for i in range(40)])
+
+    assert len([c for c in detect(folder, "structure")
+                if c.software == "xyz"]) == 25
+    assert len([c for c in detect(folder, "structure", most=3)
+                if c.software == "xyz"]) == 3
+    assert len(role_files(folder, "xyz", "structure", "xyz")) == 40
+
+
+def test_a_run_missing_its_main_file_is_still_said_to_be_missing_it(tmp_path):
+    """A candidate with nothing to be the run is still one, and says so."""
+    folder = folder_with(tmp_path, "system.pdb", "run-ao_matrices-1_0_1.Log")
+
+    found = [c for c in detect(folder, "atomic_orbitals") if c.software == "cp2k"]
+
+    assert len(found) == 1
+    assert found[0].missing == ["wfn"]
+    assert not found[0].complete
+
+
+def _age(path: Path, seconds: int = 3600) -> None:
+    """Make a file look older than the rest, so 'newest' means something."""
+    import os
+    import time
+
+    when = time.time() - seconds
+    os.utime(path, (when, when))
+
+
 def test_the_files_a_role_was_chosen_from_are_all_offered(tmp_path):
     """
     The guess is one of several files; the others are what corrects it.
