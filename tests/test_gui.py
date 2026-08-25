@@ -1313,6 +1313,29 @@ def test_choosing_a_project_reads_its_folder(window, folder_of):
     assert any(c.software == "cp2k" for c in window.session.found)
 
 
+def test_leaving_a_project_goes_back_to_the_folder_opened_on(window,
+                                                             folder_of):
+    """
+    '(none)' is the folder the window was opened on, whenever it is chosen.
+
+    It used to be so only before a project had been chosen: afterwards the
+    tree stayed rooted in the project just left, so the tab said no project
+    while still reading that project's runs.
+    """
+    folder = folder_of("cp2k")
+    window.session.projects.add("cp2k run", folder)
+    window.session.projects_changed.emit()
+    panel = left(window)
+    panel.projects.setCurrentIndex(offered(panel.projects).index("cp2k run"))
+
+    panel.projects.setCurrentIndex(offered(panel.projects).index("(none)"))
+
+    assert window.session.project is None
+    assert window.session.project_dir == DATA
+    assert panel.model.rootPath() == str(DATA), "the tree goes back too"
+    assert DATA.name in panel.where.text()
+
+
 def test_a_subfolder_of_a_project_can_be_worked_in(window, folder_of,
                                                    tmp_path):
     folder_of("gromacs")

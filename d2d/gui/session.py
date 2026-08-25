@@ -106,6 +106,10 @@ class Session(QObject):
                  projects: Projects | None = None):
         super().__init__()
         self._project_dir = Path(project_dir or Path.cwd()).expanduser().resolve()
+        # the folder the window was opened on: where working on no project at
+        # all means, so that leaving a project goes back to it rather than
+        # leaving the tree sitting in the folder of the project just left
+        self._home = self._project_dir
         catalogue = available()
         # start on a code the window can plot, rather than on whichever comes
         # first alphabetically
@@ -132,11 +136,12 @@ class Session(QObject):
 
         The folder is where runs are looked for; it is the project itself
         unless a subfolder was chosen, which is what a project holding one
-        folder per run needs.
+        folder per run needs. No project at all is the folder the window was
+        opened on: the project just left is done with, folder and all.
         """
         self.project = project
         wanted = folder if folder is not None else (
-            project.path if project is not None else None
+            project.path if project is not None else self._home
         )
         if wanted is not None:
             self.project_dir = wanted
