@@ -15,6 +15,7 @@ exactly which file plays which role::
                                         "topology": "system.pdb"})
     parse("bader",   "structure",      {"acf": "ACF.dat",
                                         "topology": "system.pdb"})
+    parse("cube",    "potential",      {"cube": "run-v_hartree-1_0.cube"})
     parse("cp2k",    "atomic_orbitals",{"wfn": "run-RESTART.wfn",
                                         "ao": "run-ao_matrices-1_0_1.Log",
                                         "topology": "system.pdb"})
@@ -47,13 +48,13 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from . import bader, cp2k, gromacs, lammps, qe, saved, structures, vasp
+from . import bader, cp2k, cube, gromacs, lammps, qe, saved, structures, vasp
 
 # which module a code's parsers live in, for whatever else it says about
 # itself; `FILES` (what its files are called) is read from here.
 _MODULES = {
     "cp2k": cp2k, "lammps": lammps, "gromacs": gromacs, "bader": bader,
-    "vasp": vasp, "qe": qe,
+    "vasp": vasp, "qe": qe, "cube": cube,
     "xyz": structures, "pdb": structures, "mol2": structures,
     "dcd": structures, "d2d": saved,
 }
@@ -78,6 +79,11 @@ PARSERS = {
     ("vasp", "electronic"): vasp.electronic,
     ("cp2k", "electronic"): cp2k.electronic,
     ("qe", "electronic"): qe.electronic,
+
+    # the electrostatic potential on its grid, and the planar average band
+    # alignment is done with (see analysers.alignment)
+    ("cube", "potential"): cube.potential,
+    ("cube", "structure"): cube.structure,
 
     # the formats no code owns
     ("xyz", "structure"): structures.xyz_structure,

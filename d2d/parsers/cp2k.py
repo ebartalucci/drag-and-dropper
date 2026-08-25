@@ -64,7 +64,8 @@ FILES = {
     "atomic_orbitals": {"wfn": "*-RESTART.wfn",
                         "ao": "*ao_matrices*.Log",
                         "topology": ("*.pdb", "*.xyz")},
-    "electronic": {"bands": "*.bs", "pdos": "*.pdos", "out": "*.out"},
+    "electronic": {"bands": "*.bs", "pdos": "*.pdos", "out": "*.out",
+                   "hartree": "*v_hartree*.cube"},
 }
 
 # CP2K native units for these two files

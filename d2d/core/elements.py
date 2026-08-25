@@ -89,3 +89,17 @@ def guess_symbol(name: str | None) -> str | None:
         if found is not None:
             return found
     return None
+
+
+def symbol_of(number: int | None) -> str | None:
+    """
+    The chemical symbol of an atomic number, None when there is no such
+    element; the counterpart of `atomic_number`, for the formats that give the
+    proton count rather than a name (a Gaussian cube, a VASP POTCAR):
+
+        symbol_of(82) -> 'Pb',  symbol_of(0) -> None
+    """
+    if number is None:
+        return None
+    index = int(number) - 1
+    return SYMBOLS[index] if 0 <= index < len(SYMBOLS) else None
