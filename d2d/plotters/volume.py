@@ -1,17 +1,21 @@
 """
 Plotter: volume
 
-The picture that goes with `analysers.volume`: the box along the run, and the
-snapshots that were picked out of it::
+The picture that goes with `analysers.volume`: the quantity along the run, and
+the snapshots that were picked out of it::
 
     plot_volume(report, trajectory)
     plot_volume(report, trajectory, output_file="snapshots.png")
 
-The left panel is the volume frame by frame, with the equilibration greyed
-out, the average and its spread drawn over the rest, and every chosen snapshot
-marked where it falls - which is what shows at a glance whether they are
-spread over the run or huddled in one moment of it. The right panel is the
-distribution of the settled part, with the same average on it.
+The left panel is the quantity frame by frame - the volume unless the report
+was made of something else - with the equilibration greyed out, the average
+and its spread drawn over the rest, and every chosen snapshot marked where it
+falls, which is what shows at a glance whether they are spread over the run or
+huddled in one moment of it. The right panel is the distribution of the
+settled part, with the same average on it.
+
+What the frames are drawn along - their number, their step, their time - is
+whatever the report was worked out with; nothing is chosen here.
 """
 from __future__ import annotations
 
@@ -32,12 +36,12 @@ def plot_volume(
     bins: int = 40,
 ):
     """
-    Draw the volume of a run and the snapshots taken from it.
+    Draw what a run settled about and the snapshots taken from it.
 
     Parameters
     ----------
     report
-        A VolumeReport, as `analysers.volume.closest_to_average` returns.
+        An AverageReport, as `analysers.volume.closest_to_average` returns.
     trajectory
         The run, when the report was made without one being kept; only its
         length is needed, so the report alone is usually enough.
@@ -56,16 +60,20 @@ def plot_volume(
     """
     import matplotlib.pyplot as plt
 
-    volumes = report.volumes
-    if volumes is None and trajectory is not None:
-        from ..analysers.volume import frame_volumes
+    values = report.series
+    if values is None and trajectory is not None:
+        from ..analysers.volume import frame_values
 
-        volumes = frame_volumes(trajectory)
-    if volumes is None:
+        values = frame_values(trajectory, quantity=report.quantity)
+    if values is None:
         raise ValueError(
-            "there are no volumes to draw: run closest_to_average, which "
-            "keeps them, or pass the trajectory"
+            f"there are no {report.quantity} values to draw: run "
+            "closest_to_average, which keeps them, or pass the trajectory"
         )
+
+    along = report.axis
+    if along is None or len(along) != len(values):
+        along = np.arange(len(values), dtype=float)
 
     if figure is None:
         fig, axes = plt.subplots(
@@ -78,8 +86,8 @@ def plot_volume(
         axes = fig.subplots(1, 2, squeeze=True,
                             gridspec_kw={"width_ratios": [3, 1]})
 
-    _draw_run(axes[0], volumes, report)
-    _draw_distribution(axes[1], volumes, report, bins)
+    _draw_run(axes[0], along, values, report)
+    _draw_distribution(axes[1], values, report, bins)
 
     fig.suptitle(title if title is not None else _title(report), fontsize=10)
     fig.tight_layout()
@@ -93,47 +101,46 @@ def plot_volume(
     return fig
 
 
-def _draw_run(axis, volumes, report) -> None:
-    """The box along the run, with the snapshots marked where they fall."""
-    frames = np.arange(len(volumes))
-    first = _first(volumes, report)
-    last = _last(volumes, report)
+def _draw_run(axis, along, values, report) -> None:
+    """The quantity along the run, with the snapshots marked where they fall."""
+    first = _first(values, report)
+    last = _last(values, report)
 
-    axis.plot(frames[:first + 1], volumes[:first + 1], lw=0.7, color=DISCARDED)
-    axis.plot(frames[first:last], volumes[first:last], lw=0.7, color=OCCUPIED)
-    axis.plot(frames[last - 1:], volumes[last - 1:], lw=0.7, color=DISCARDED)
+    axis.plot(along[:first + 1], values[:first + 1], lw=0.7, color=DISCARDED)
+    axis.plot(along[first:last], values[first:last], lw=0.7, color=OCCUPIED)
+    axis.plot(along[last - 1:], values[last - 1:], lw=0.7, color=DISCARDED)
 
     axis.axhline(report.average, color=AVERAGE, lw=1.0)
     axis.axhspan(report.average - report.std, report.average + report.std,
                  color=AVERAGE, alpha=0.10)
     if first:
-        axis.axvline(first, color="#444444", lw=0.8, ls="--")
-    if last < len(volumes):
-        axis.axvline(last, color="#444444", lw=0.8, ls="--")
+        axis.axvline(along[first], color="#444444", lw=0.8, ls="--")
+    if last < len(values):
+        axis.axvline(along[last], color="#444444", lw=0.8, ls="--")
 
     if report.snapshots:
         picked = [snapshot.frame for snapshot in report.snapshots]
-        axis.plot(picked, volumes[picked], "o", ms=5, color=AVERAGE,
+        axis.plot(along[picked], values[picked], "o", ms=5, color=AVERAGE,
                   markerfacecolor="none", markeredgewidth=1.2,
                   label=f"{len(picked)} snapshots")
         axis.legend(fontsize=8, loc="lower right")
 
-    axis.set_xlabel("frame")
-    axis.set_ylabel(f"volume ({report.unit})")
+    axis.set_xlabel(_label(report.x, report.x_unit))
+    axis.set_ylabel(report.label)
     axis.grid(alpha=0.25)
 
 
-def _draw_distribution(axis, volumes, report, bins: int) -> None:
-    """What the box settled into, on the same axis as the run beside it."""
-    first = _first(volumes, report)
-    tail = volumes[first:_last(volumes, report)]
+def _draw_distribution(axis, values, report, bins: int) -> None:
+    """What the run settled into, on the same axis as the run beside it."""
+    first = _first(values, report)
+    tail = values[first:_last(values, report)]
 
     axis.hist(tail, bins=bins, orientation="horizontal", density=True,
               color=OCCUPIED, alpha=0.65)
     axis.axhline(report.average, color=AVERAGE, lw=1.0)
 
     for snapshot in report.snapshots:
-        axis.axhline(snapshot.volume, color=AVERAGE, lw=0.5, alpha=0.5)
+        axis.axhline(snapshot.value, color=AVERAGE, lw=0.5, alpha=0.5)
 
     axis.set_title(f"{report.average:.1f} ± {report.std:.1f}", fontsize=8,
                    color="#444444")
@@ -141,24 +148,28 @@ def _draw_distribution(axis, volumes, report, bins: int) -> None:
     axis.grid(alpha=0.2)
 
 
-def _first(volumes, report) -> int:
+def _first(values, report) -> int:
     """The first frame that counted, whatever the cut was measured on."""
     if report.snapshots:
         return min(int(report.cut), min(s.frame for s in report.snapshots))
-    return min(int(report.cut), max(len(volumes) - 1, 0))
+    return min(int(report.cut), max(len(values) - 1, 0))
 
 
-def _last(volumes, report) -> int:
+def _last(values, report) -> int:
     """One past the last frame that counted, the whole run when there is no end."""
     if report.end is None:
-        return len(volumes)
+        return len(values)
     if report.snapshots:
         return max(int(report.end), max(s.frame for s in report.snapshots) + 1)
-    return min(int(report.end), len(volumes))
+    return min(int(report.end), len(values))
+
+
+def _label(name: str, unit: str) -> str:
+    return f"{name} ({unit})" if unit else name
 
 
 def _title(report) -> str:
     source = report.metadata.get("source", "")
     name = source.rsplit("/", 1)[-1]
-    return (f"{report.metadata.get('code', '')} {name} - average volume "
-            f"{report.average:.1f} {report.unit}").strip()
+    return (f"{report.metadata.get('code', '')} {name} - average "
+            f"{report.quantity} {report.average:.1f} {report.unit}").strip()

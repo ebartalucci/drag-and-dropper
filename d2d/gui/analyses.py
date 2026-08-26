@@ -167,6 +167,15 @@ class Options(QWidget):
     def refresh(self, dataset) -> None:
         """A run was chosen: offer what it actually holds."""
 
+    def refresh_slots(self, datasets: list) -> None:
+        """
+        The run in every slot, for the controls whose choices come from more
+        than the main one - the snapshots offer the quantities the
+        thermodynamics beside the trajectory carries. Everything else looks at
+        the main run alone, which is what `refresh` is handed.
+        """
+        self.refresh(datasets[0] if datasets else None)
+
     def values(self) -> dict:
         """What was asked for, as the drawing call takes it."""
         return {}
@@ -1757,10 +1766,27 @@ def run_equilibration(figure, runs, values) -> Outcome:
 
 
 class SnapshotRange(Options):
-    """How many snapshots to pick, from which stretch, how far apart."""
+    """What to take the snapshots at the average of, from where, how far apart."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+
+        # what the snapshots sit at the average of: the box by default, and
+        # any series the run carries on request - a structure at the average
+        # potential energy is as good an ask as one at the average volume
+        self.quantity = QComboBox()
+        self.quantity.setMaximumWidth(120)
+        self.quantity.setToolTip(
+            "what the snapshots are taken at the average of: the volume comes "
+            "from the frames' own cells, everything else from the "
+            "thermodynamics in the second slot"
+        )
+        self.x_axis = QComboBox()
+        self.x_axis.setMaximumWidth(90)
+        self.x_axis.setToolTip(
+            "what the run is drawn along; the step and the time are offered "
+            "when the frames say theirs. It changes no number, only the picture"
+        )
 
         self.count = QSpinBox()
         self.count.setRange(1, 10000)
@@ -1780,6 +1806,11 @@ class SnapshotRange(Options):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("quantity"))
+        layout.addWidget(self.quantity)
+        layout.addWidget(QLabel("x axis"))
+        layout.addWidget(self.x_axis)
+        layout.addSpacing(12)
         layout.addWidget(QLabel("how many"))
         layout.addWidget(self.count)
         layout.addSpacing(12)
@@ -1789,6 +1820,32 @@ class SnapshotRange(Options):
         layout.addWidget(QLabel("spaced by"))
         layout.addWidget(self.spacing)
         layout.addStretch(1)
+
+    def refresh_slots(self, datasets: list) -> None:
+        """
+        Offer what the two runs hold: the volume of the frames, the series of
+        the thermodynamics, and whichever of the frame, the step and the time
+        this run can be drawn along.
+
+        The volume is offered whenever there is nothing to say it is missing,
+        so that the control reads the same before a run has been chosen as
+        after - a trajectory without a cell says so when it is run.
+        """
+        trajectory = datasets[0] if datasets else None
+        thermo = datasets[1] if len(datasets) > 1 else None
+
+        run = trajectory.data if trajectory is not None else None
+        thermodynamics = thermo.data if thermo is not None else None
+
+        names = ["volume"] if _has_volume(run, thermodynamics) else []
+        if thermodynamics is not None:
+            names += [name for name in thermodynamics.available()
+                      if name not in names and name not in ("step", "time")]
+        _refill(self.quantity, names or ["volume"], "volume")
+
+        along = ["frame"] + [name for name in ("step", "time")
+                             if run is not None and run.has(name)]
+        _refill(self.x_axis, along, "frame")
 
     def values(self) -> dict:
         spacing = self.spacing.text().strip() or "auto"
@@ -1800,7 +1857,18 @@ class SnapshotRange(Options):
                     f"the spacing is 'auto' or a number of frames, not "
                     f"{spacing!r}"
                 ) from None
-        return dict(self.range.values(), n=self.count.value(), spacing=spacing)
+        return dict(self.range.values(), n=self.count.value(), spacing=spacing,
+                    quantity=self.quantity.currentText() or "volume",
+                    x=self.x_axis.currentText() or "frame")
+
+
+def _has_volume(trajectory, thermo) -> bool:
+    """Whether a volume can be had at all: from the cells, or from the thermodynamics."""
+    if thermo is not None and thermo.has("volume"):
+        return True
+    if trajectory is None:
+        return True             # nothing chosen yet: offer it rather than nothing
+    return trajectory.has("cell")
 
 
 def run_snapshots(figure, runs, values) -> Outcome:
@@ -1808,6 +1876,7 @@ def run_snapshots(figure, runs, values) -> Outcome:
     result = average_volume_snapshots(
         trajectory=runs["trajectory"].data,
         thermodynamics=thermo.data if thermo is not None else None,
+        quantity=values["quantity"], x=values["x"],
         n=values["n"], cut=values["cut"], end=values["end"],
         spacing=values["spacing"],
     )
@@ -1843,7 +1912,7 @@ ANALYSES = [
     ),
     Analysis(
         key="snapshots",
-        label="Snapshots at the average volume",
+        label="Snapshots at the average value",
         structures=("trajectory", "thermodynamics"),
         optional=("thermodynamics",),
         processing=SnapshotRange,

@@ -630,6 +630,10 @@ class SourceRow(QWidget):
             return None
         return self.session.datasets.get(chosen[1])
 
+    def all_loaded(self) -> list:
+        """The run chosen in every menu, each of them only if it has been read."""
+        return [self.loaded(which) for which in range(len(self.combos))]
+
     def runs(self) -> dict:
         """
         Every run this analysis needs, read if it has not been read yet.
@@ -883,9 +887,11 @@ class AnalysisPanel(QGroupBox):
         self.refresh_options()
 
     def refresh_options(self) -> None:
-        dataset = self.current_dataset()
+        # every slot, not only the main run: the snapshots ask for a quantity
+        # the thermodynamics beside the trajectory is the one to know
+        datasets = self.source.all_loaded()
         for stack in (self.processing, self.plotting):
-            stack.currentWidget().refresh(dataset)
+            stack.currentWidget().refresh_slots(datasets)
 
     def _show_options(self, shown: bool) -> None:
         self.processing.setVisible(shown and self.analysis.processing is not None)

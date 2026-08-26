@@ -158,7 +158,7 @@ def test_the_snapshots_are_the_frames_closest_to_the_average():
 
     assert len(report.snapshots) == 5
     for snapshot in report.snapshots:
-        assert abs(snapshot.volume - report.average) < 2.0
+        assert abs(snapshot.value - report.average) < 2.0
     # closest first
     differences = [abs(s.difference) for s in report.snapshots]
     assert differences == sorted(differences)
@@ -282,7 +282,7 @@ def test_the_workflow_finds_the_run_and_returns_the_frames():
 
     assert len(result.frames) == 4
     assert all(isinstance(frame, Structure) for frame in result.frames)
-    assert result.values["average_volume"] > 0
+    assert result.values["average"] > 0
     assert len(result.values["frames"]) == 4
     assert "average volume" in result.summary
 

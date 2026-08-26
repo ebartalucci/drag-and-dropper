@@ -559,7 +559,7 @@ the same mean and spread over it. The frame numbers on the marks are what a
 `cut=` or `end=` given by hand takes, so a guess that looks wrong can be read
 off the picture and corrected.
 
-### Snapshots at the average volume
+### Snapshots at the average value
 For an NpT run: what did the box settle to, and which frames look like it —
 the structures worth carrying into the next calculation.
 
@@ -580,6 +580,16 @@ works entirely off the core structures: a frame's volume is its own cell
 series — `Thermodynamics.volume` for LAMMPS and GROMACS, the frames themselves
 for CP2K, whose `.ener` has no volume column and whose `.cell` file fills the
 frames instead. Nothing about parsing appears anywhere in it.
+
+The volume is the default, not the subject: `quantity=` takes any series the
+run carries — the potential energy, the temperature, a column the code
+invented — and the snapshots are then the frames sitting at *its* average
+(`run_workflow("snapshots", folder, quantity="potential")`). Anything but the
+volume comes from the thermodynamics, which an MD run prints more often than
+its structures, so it is read at the frames by the step or the time both of
+them say. `x=` says what the picture is drawn along — `frame` (default),
+`step`, `time`, whichever the frames themselves carry — and changes no number,
+only where they are put.
 
 Two things decide which structures come out, and both are reported:
 
@@ -794,9 +804,12 @@ What the analyses are:
   `protons` appears when the quantity is a count of electrons, as a Bader
   analysis gives: `Z` for an all-electron calculation, `C=4 H=1 S=6` for the
   valence of the pseudopotentials, and the colours become net charges.
-* *Snapshots at the average volume*: the workflow, which wants a trajectory
-  and optionally a thermodynamics. Processing: how many, the same
-  `average over … to …` range, and how far apart they must be.
+* *Snapshots at the average value*: the workflow, which wants a trajectory
+  and optionally a thermodynamics. Processing: the `quantity` the average is
+  of (the volume, and every series the thermodynamics beside it carries), the
+  `x axis` the run is drawn along (`frame`, and `step` and `time` when the
+  frames say theirs), how many, the same `average over … to …` range, and how
+  far apart they must be.
 * *Orbitals in 3D*: processing is the orbital — a spin box that starts on the
   HOMO and says where it is (`HOMO-1, -12.25 eV, 2.00 e`), with a spin
   selector for an open-shell run; plotting is the colours, the style, whether

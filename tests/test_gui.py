@@ -769,7 +769,7 @@ def test_a_range_that_is_not_a_number_is_said_rather_than_guessed(window,
 def test_a_workflow_needing_two_runs_gets_a_menu_each(window):
     """The snapshots want a trajectory and a thermodynamics; both are found."""
     window.session.project_dir = DATA / "cp2k"
-    panel = panel_of(window, "Snapshots at the average volume")
+    panel = panel_of(window, "Snapshots at the average value")
 
     assert len(panel.source.combos) == 2
     assert "trajectory" in offered(panel.source.combos[0])[0]
@@ -781,7 +781,7 @@ def test_the_snapshots_are_run_and_written_out(window, tmp_path, monkeypatch):
     from d2d.gui import analysis_tab as module
 
     window.session.project_dir = DATA / "cp2k"
-    panel = panel_of(window, "Snapshots at the average volume")
+    panel = panel_of(window, "Snapshots at the average value")
     panel.processing.currentWidget().count.setValue(3)
     panel.run()
 
@@ -799,6 +799,28 @@ def test_the_snapshots_are_run_and_written_out(window, tmp_path, monkeypatch):
                      if path.name.startswith("avgvol"))
     assert len(written) == 3
     assert all(name.startswith("avgvol_frame") for name in written)
+
+
+def test_the_snapshots_are_taken_at_the_average_of_the_chosen_quantity(window):
+    """The volume unless another is asked for, and drawn along the chosen axis."""
+    window.session.project_dir = DATA / "cp2k"
+    panel = panel_of(window, "Snapshots at the average value")
+    controls = panel.processing.currentWidget()
+    controls.count.setValue(2)
+    panel.source.combos[1].setCurrentIndex(1)      # the thermodynamics beside it
+    panel.run()
+
+    assert controls.quantity.currentText() == "volume", "the volume by default"
+    assert "potential" in offered(controls.quantity), "the run's own series too"
+    assert offered(controls.x_axis) == ["frame", "step", "time"]
+
+    controls.quantity.setCurrentText("potential")
+    controls.x_axis.setCurrentText("time")
+    panel.run()
+
+    assert "average potential" in panel.summary.toPlainText()
+    assert panel.figure.axes[0].get_xlabel() == "time (fs)"
+    assert panel.figure.axes[0].get_ylabel() == "potential (eV)"
 
 
 def test_an_analysis_that_makes_no_structures_offers_no_way_to_write_them(window):

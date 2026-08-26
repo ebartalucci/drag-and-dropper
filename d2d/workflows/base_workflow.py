@@ -197,12 +197,12 @@ WORKFLOWS = {
     ),
     "snapshots": Workflow(
         key="snapshots",
-        label="Snapshots at the average volume",
+        label="Snapshots at the average value",
         description=(
-            "What did the box settle to, and which frames look like it? The "
-            "average volume of an NpT run, and the frames closest to it, "
-            "spaced so that no two are the same moment - to be written out "
-            "as .xyz or .pdb."
+            "What did the run settle to, and which frames look like it? The "
+            "average volume of an NpT run - or of any series it carries - and "
+            "the frames closest to it, spaced so that no two are the same "
+            "moment, to be written out as .xyz or .pdb."
         ),
         structures=("trajectory", "thermodynamics"),
         optional=("thermodynamics",),
