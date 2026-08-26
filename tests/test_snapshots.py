@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from d2d.analysers.convergence import burn_in
+from d2d.analysers.equilibration import burn_in
 from d2d.analysers.volume import (
     average_volume,
     closest_to_average,

@@ -78,7 +78,7 @@ from ..plotters.charges import (
 )
 from ..plotters.alignment import ORIGINS
 from ..plotters.molecule3d import STYLES, render_side_plot
-from ..workflows import average_volume_snapshots, check_convergence
+from ..workflows import average_volume_snapshots, check_equilibration
 
 
 @dataclass
@@ -436,7 +436,7 @@ class Molecule3DPlotting(Options):
         # riding the frame being shown
         self.side_plot = QComboBox()
         self.side_plot.addItems(["none", "average volume",
-                                 "thermodynamic quantity", "convergence"])
+                                 "thermodynamic quantity", "equilibration"])
         self.side_plot.setToolTip(
             "a plot beside the trajectory, with a red marker on the frame being "
             "shown; volume comes from the trajectory, the others from a "
@@ -483,7 +483,7 @@ class Molecule3DPlotting(Options):
 
     def _on_side_plot_changed(self, choice: str) -> None:
         """The quantity only means something for the thermodynamics-based plots."""
-        needs_quantity = choice in ("thermodynamic quantity", "convergence")
+        needs_quantity = choice in ("thermodynamic quantity", "equilibration")
         for widget in (self.side_quantity, self.side_quantity_row):
             widget.setVisible(needs_quantity)
 
@@ -537,7 +537,7 @@ _SIDE_PLOTS = {
     "none": None,
     "average volume": "volume",
     "thermodynamic quantity": "thermodynamics",
-    "convergence": "convergence",
+    "equilibration": "equilibration",
 }
 
 
@@ -597,7 +597,7 @@ def _side_series(kind, runs, dataset, quantity):
             f"load a thermodynamics run in the second slot to plot {kind}"
         )
     values = np.asarray(thermo.data.get(quantity), dtype=float)
-    if kind == "convergence":
+    if kind == "equilibration":
         running = np.cumsum(values) / np.arange(1, len(values) + 1)
         return running, f"⟨{quantity}⟩ running mean"
     return values, quantity
@@ -1720,7 +1720,7 @@ def draw_alignment(figure, runs, values) -> Outcome:
 # --- the workflows ---------------------------------------------------------
 
 
-class ConvergenceRange(Options):
+class EquilibrationRange(Options):
     """What to look at, along what, and over which stretch of the run."""
 
     def __init__(self, parent=None):
@@ -1746,8 +1746,8 @@ class ConvergenceRange(Options):
                     quantities=chosen["quantity"], x=chosen["x"])
 
 
-def run_convergence(figure, runs, values) -> Outcome:
-    result = check_convergence(
+def run_equilibration(figure, runs, values) -> Outcome:
+    result = check_equilibration(
         data=runs["thermodynamics"].data,
         quantities=values["quantities"], x=values["x"],
         cut=values["cut"], end=values["end"],
@@ -1824,12 +1824,12 @@ ANALYSES = [
         run=draw_thermo,
     ),
     Analysis(
-        key="convergence",
-        label="Check convergence",
+        key="equilibration",
+        label="Check equilibration",
         structures=("thermodynamics",),
-        processing=ConvergenceRange,
+        processing=EquilibrationRange,
         plotting=FigureOptions,
-        run=run_convergence,
+        run=run_equilibration,
     ),
     Analysis(
         key="molecule3d",

@@ -8,11 +8,13 @@ each panel's controls in two rows - what the numbers are worked out from above
 what the drawing looks like, the second sitting directly above the picture.
 
 A panel knows nothing about any particular plot or workflow: it offers what
-`analyses.ANALYSES` holds and calls it (see that module). Panels are built
-once and hidden rather than destroyed, so a panel taken off the grid and put
-back is the one that was there, plot and all - except when the last one is
-taken off: an empty grid is asked for to be left with nothing, so every panel
-lets go of what it was holding then.
+`analyses.ANALYSES` holds and calls it (see that module). A panel is taken
+off the grid by the X on the panel itself, so it is that analysis that goes
+and not whichever happens to be last. Panels are built once and hidden
+rather than destroyed, so a panel taken off the grid and put back is the one
+that was there, plot and all - except when the last one is taken off: an
+empty grid is asked for to be left with nothing, so every panel lets go of
+what it was holding then.
 
 The grid is splitters rather than a table: two panels side by side share the
 width evenly to begin with, and the bar between them is there to be dragged
@@ -35,7 +37,7 @@ except ImportError:  # older matplotlib
         NavigationToolbar2QT as NavigationToolbar,
     )
 
-from PyQt5.QtCore import QDir, QSize, Qt
+from PyQt5.QtCore import QDir, QSize, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QApplication,
     QComboBox,
@@ -673,9 +675,12 @@ def _entry(combo, wanted) -> int:
 class AnalysisPanel(QGroupBox):
     """One analysis: what to work on, what to do, and where to save it."""
 
+    closed = pyqtSignal(int)          # this panel asks to be taken off the grid
+
     def __init__(self, session: Session, index: int, parent=None):
         super().__init__(f"Analysis {index + 1}", parent)
         self.session = session
+        self.index = index
         self.outcome = None
 
         self.kind = QComboBox()
@@ -769,12 +774,23 @@ class AnalysisPanel(QGroupBox):
         clear = QPushButton("Clear")
         clear.clicked.connect(self.clear)
 
+        # the panel is taken off from the panel itself, so that it is this one
+        # that goes and not whichever happens to be last
+        self.take_off = QToolButton()
+        self.take_off.setText("\u2715")
+        self.take_off.setToolTip(
+            "take this analysis off the grid; what it holds is kept, and is "
+            "back with it when a panel is added again"
+        )
+        self.take_off.clicked.connect(lambda: self.closed.emit(self.index))
+
         row = QHBoxLayout()
         row.addWidget(self.kind, 1)
         row.addWidget(run)
         row.addWidget(clear)
         row.addWidget(self._save_button())
         row.addWidget(self.fold)
+        row.addWidget(self.take_off)
         return row
 
     def _save_button(self) -> QToolButton:
@@ -1152,18 +1168,20 @@ class AnalysisTab(QWidget):
         super().__init__(parent)
         self.session = session
 
-        # all four exist from the start; the grid shows the first `count`
+        # all four exist from the start; `shown` is which of them are on the
+        # grid, in the order they sit on it
         self.panels = [AnalysisPanel(session, i) for i in range(MAX_PANELS)]
-        self.count = 1
+        for panel in self.panels:
+            panel.closed.connect(self.close_panel)
+        self.shown = [0]
 
         self.add = QPushButton("Add panel")
-        self.add.clicked.connect(lambda: self.set_count(self.count + 1))
-        self.remove = QPushButton("Remove panel")
-        self.remove.setToolTip(
-            "take the last analysis off the grid; take them all off to be "
-            "left with no plot held anywhere"
+        self.add.setToolTip(
+            "put the next analysis on the grid; the \u2715 on a panel takes "
+            "that one off again, and taking them all off leaves no plot held "
+            "anywhere"
         )
-        self.remove.clicked.connect(lambda: self.set_count(self.count - 1))
+        self.add.clicked.connect(self.add_panel)
         self.status = QLabel()
 
         # what the right-hand side says when no panel is on it
@@ -1177,13 +1195,12 @@ class AnalysisTab(QWidget):
 
         bar = QHBoxLayout()
         bar.addWidget(self.add)
-        bar.addWidget(self.remove)
         bar.addWidget(self.status)
         bar.addStretch(1)
 
         # the grid: a row of panels above a row of panels, every bar between
         # them there to be dragged. A panel is never dragged away to nothing -
-        # taking one off the grid is what the button above is for
+        # taking one off the grid is what the \u2715 on it is for
         self.rows = [QSplitter(Qt.Horizontal) for _ in range(2)]
         self.grid = QSplitter(Qt.Vertical)
         for row in self.rows:
@@ -1210,18 +1227,48 @@ class AnalysisTab(QWidget):
 
         self._relayout()
 
-    def set_count(self, count: int) -> None:
-        count = max(0, min(MAX_PANELS, count))
-        if count == self.count:
+    @property
+    def count(self) -> int:
+        """How many panels are on the grid."""
+        return len(self.shown)
+
+    def add_panel(self) -> None:
+        """Put the first panel that is off the grid back on the end of it."""
+        spare = next(
+            (index for index in range(MAX_PANELS) if index not in self.shown),
+            None,
+        )
+        if spare is None:
+            return
+        self.shown.append(spare)
+        self._relayout()
+
+    def close_panel(self, index: int) -> None:
+        """
+        Take one panel off the grid - this one, wherever it sits.
+
+        The panels left close the gap, each keeping what it was holding; the
+        one taken off keeps it too, and is the one that comes back when a
+        panel is added again.
+        """
+        if index not in self.shown:
             return
 
-        self.count = count
-        if count == 0:
+        self.shown.remove(index)
+        if not self.shown:
             # the last panel taken off is the way to be left with nothing, so
             # nothing is what is left: no figure, no page and no result of one
             for panel in self.panels:
                 panel.clear()
         self._relayout()
+
+    def set_count(self, count: int) -> None:
+        """Show this many panels, adding to or taking from the end."""
+        count = max(0, min(MAX_PANELS, count))
+        while self.count > count:
+            self.close_panel(self.shown[-1])
+        while self.count < count:
+            self.add_panel()
 
     def _relayout(self) -> None:
         """
@@ -1229,22 +1276,22 @@ class AnalysisTab(QWidget):
 
         Panels are taken out of the grid, never deleted: a panel put back is
         the one that was there, plot and all - unless the grid was emptied
-        altogether, which `set_count` takes as asking for a clean slate. Two
+        altogether, which `close_panel` takes as asking for a clean slate. Two
         panels of a row, and the two rows, start out with the same share of
         the room; whoever wants it otherwise drags the bar between them.
         """
         for widget in self.panels + [self.empty]:
             widget.setParent(None)
 
-        if self.count == 0:
+        if not self.shown:
             self.rows[0].addWidget(self.empty)
-        for index in range(self.count):
+        for place, index in enumerate(self.shown):
             # a third panel goes on a row of its own and has it whole
-            self.rows[index // 2].addWidget(self.panels[index])
+            self.rows[place // 2].addWidget(self.panels[index])
 
-        self.empty.setVisible(self.count == 0)
+        self.empty.setVisible(not self.shown)
         for index, panel in enumerate(self.panels):
-            panel.setVisible(index < self.count)
+            panel.setVisible(index in self.shown)
             # room is tight once the window is split in four, so the controls
             # fold away; the button on each panel brings them back
             panel.fold.setChecked(self.count <= 2)
@@ -1254,7 +1301,6 @@ class AnalysisTab(QWidget):
             self._share(splitter)
 
         self.add.setEnabled(self.count < MAX_PANELS)
-        self.remove.setEnabled(self.count > 0)
         self.status.setText(f"{self.count} of {MAX_PANELS} panels")
 
     @staticmethod

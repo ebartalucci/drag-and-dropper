@@ -6,12 +6,12 @@ them, work something out, and say what came of it. Nothing a workflow does is
 new - the parsing, the analysis and the plotting are the layers below - what it
 adds is that you can point it at a folder and get an answer::
 
-    result = run_workflow("convergence", "runs/npt")
+    result = run_workflow("equilibration", "runs/npt")
     print(result.summary)
     result.draw(figure)                 # the picture that goes with it
 
 A workflow says which core data structures it needs, and `read_runs` finds and
-reads them: one for a convergence check, a trajectory and a thermodynamics for
+reads them: one for an equilibration check, a trajectory and a thermodynamics for
 the snapshots. Adding one means writing that function and adding a line to
 WORKFLOWS. The window reads the same registry, so a new workflow appears in it
 on its own, exactly as a new plot kind does.
@@ -159,7 +159,7 @@ def run_workflow(name: str, folder=None, **options) -> Result:
     Parameters
     ----------
     name
-        Which workflow, e.g. 'convergence'.
+        Which workflow, e.g. 'equilibration'.
     folder
         Where the run is. What it holds is worked out (see detect); passing
         `files` and `software` instead says it exactly.
@@ -181,19 +181,19 @@ def available() -> dict[str, str]:
 
 
 # imported here, at the end: a workflow module asks this one for Result
-from . import convergence, snapshots  # noqa: E402
+from . import equilibration, snapshots  # noqa: E402
 
 WORKFLOWS = {
-    "convergence": Workflow(
-        key="convergence",
-        label="Check convergence",
+    "equilibration": Workflow(
+        key="equilibration",
+        label="Check equilibration",
         description=(
             "Has this run settled? The temperature and the potential energy "
             "along the run, what they settled into, and whether that looks "
-            "like the bell curve a converged run gives."
+            "like the bell curve an equilibrated run gives."
         ),
         structures=("thermodynamics",),
-        run=convergence.check_convergence,
+        run=equilibration.check_equilibration,
     ),
     "snapshots": Workflow(
         key="snapshots",

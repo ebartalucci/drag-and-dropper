@@ -2,10 +2,10 @@
 """
 Run a workflow on a run: point it at the folder, and it works out the rest.
 
-    python workflow.py convergence runs/npt
-    python workflow.py convergence .              -o convergence.png
-    python workflow.py convergence runs/npt --force-parse
-    python workflow.py convergence --file ener=run-1.ener -s cp2k
+    python workflow.py equilibration runs/npt
+    python workflow.py equilibration .              -o equilibration.png
+    python workflow.py equilibration runs/npt --force-parse
+    python workflow.py equilibration --file ener=run-1.ener -s cp2k
     python workflow.py snapshots runs/npt -n 10 --save snapshots
     python workflow.py snapshots runs/npt -n 5 --save snaps --as pdb --one-file
     python workflow.py --list                     # what workflows there are
@@ -83,7 +83,7 @@ def main(argv=None) -> int:
             return describe(args.workflow or args.folder
                             if args.folder == "." else args.folder)
         if not args.workflow:
-            raise ValueError("say which workflow to run, e.g. 'convergence'")
+            raise ValueError("say which workflow to run, e.g. 'equilibration'")
 
         files = dict(_role(item) for item in args.file)
         extra = {"n": args.number} if args.number else {}

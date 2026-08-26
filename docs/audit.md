@@ -27,7 +27,7 @@ core/        Structure, Trajectory, Thermodynamics, ElectronicStructure,
 parsers/     readers (per file format) -> builders (per code, per core type) -> parse()
 io/          load_electronic_structure()          <- a second, parallel loading path
 writers/     saved (.d2d.npz), structures (xyz/pdb), common (.d2d.json)
-analysers/   pure maths on core objects (convergence, volume, dos smearing)
+analysers/   pure maths on core objects (equilibration, volume, dos smearing)
 plotters/    figures & 3D HTML pages
 workflows/   detect() + folder -> answer pipelines
 inputs/      deck read/write, recipes, series, continuation, launch,
@@ -118,8 +118,8 @@ removed and one whole class of coupling gone.
 
 ### (c) `analysers/` vs `workflows/` costs a module pair per feature
 
-Currently `analysers.convergence.convergence(thermo)` is the maths, and
-`workflows.convergence.check_convergence(folder)` is find-files + maths + plot. The split
+Currently `analysers.equilibration.equilibration(thermo)` is the maths, and
+`workflows.equilibration.check_equilibration(folder)` is find-files + maths + plot. The split
 (pure vs. orchestration) is defensible and basically fine — but `analysers/__init__.py` is
 **empty**, so the layer does not present itself at all, and as RDF, MSD and coordination
 numbers arrive you will be writing roughly six files per feature (analyser, plotter,
@@ -156,7 +156,7 @@ and they are invisible to anyone who `pip install`s the package. They even carry
 
 ```
 d2d plot thermo ...
-d2d workflow convergence runs/npt
+d2d workflow equilibration runs/npt
 d2d detect runs/npt
 d2d gui
 ```
@@ -271,8 +271,8 @@ Closest to complete, and where the gaps are most glaring.
   number everyone screenshots.
 - **Band + DOS side by side** on a shared energy axis. The standard figure in this field.
   Both plotters exist; a composite does not.
-- **Convergence scans** — cutoff, k-points, smearing. `analysers/convergence` covers *MD*
-  convergence; SCF-parameter convergence is a different, equally universal chore, and
+- **Convergence scans** — cutoff, k-points, smearing. `analysers/equilibration` covers *MD*
+  equilibration; SCF-parameter convergence is a different, equally universal chore, and
   `inputs/series.py` already generates exactly these run ladders. Closing the loop
   (generate ladder -> run -> read back -> plot E vs cutoff -> *"converged to 1 meV/atom at
   400 Ry"*) would be the app's flagship workflow.
@@ -289,13 +289,13 @@ Closest to complete, and where the gaps are most glaring.
 
 ### MD / soft matter (LAMMPS, GROMACS, CP2K MD)
 
-Currently: thermodynamics, convergence, average-volume snapshots. The missing set, roughly
+Currently: thermodynamics, equilibration, average-volume snapshots. The missing set, roughly
 by how often it is needed:
 
 - **RDF / g(r)**, with element-pair selection and PBC. The most-computed MD quantity that
   is currently absent.
 - **MSD -> diffusion coefficient**, per species, with the Einstein fit and an honest error
-  bar. The `statistical_inefficiency` machinery in `analysers/convergence.py` is exactly
+  bar. The `statistical_inefficiency` machinery in `analysers/equilibration.py` is exactly
   what makes this trustworthy rather than decorative — this codebase is better positioned
   than most to do it *right*.
 - **Coordination numbers, bond-length and bond-angle distributions.** For perovskites
@@ -317,7 +317,7 @@ contact maps. That is a large amount of work for a crowded niche.
 
 **Opinion: do not chase bio.** The differentiator here is the *Lab deck + Inputs + sync*
 half — nobody else offers "generate a temperature ladder, send it to the cluster, submit
-it, sync it back, check convergence" in one window. Bio users already have their analysis
+it, sync it back, check equilibration" in one window. Bio users already have their analysis
 tools; nobody has this workflow tool. Deepen materials/MD analysis, and make the workflow
 half excellent.
 

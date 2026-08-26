@@ -463,7 +463,7 @@ def test_a_run_is_read_once_however_many_panels_ask_for_it(window):
     analysis(window).set_count(2)
 
     first = panel_of(window, "Thermodynamic quantities", 0)
-    second = panel_of(window, "Check convergence", 1)
+    second = panel_of(window, "Check equilibration", 1)
     first.run()
     second.run()
 
@@ -482,7 +482,7 @@ def test_a_folder_with_nothing_to_run_on_is_said_rather_than_run(window,
         lambda *args, **kwargs: shown.append(args[2]),
     )
     window.session.project_dir = DATA / "mol2"
-    panel_of(window, "Check convergence").run()
+    panel_of(window, "Check equilibration").run()
 
     assert shown and "choose a thermodynamics" in shown[0]
 
@@ -539,9 +539,28 @@ def test_up_to_four_panels_share_the_window(window):
     assert not panels.add.isEnabled()
     assert all(panel.isVisibleTo(panels) for panel in panels.panels)
 
-    panels.remove.click()
+    panels.panels[3].take_off.click()
     assert panels.count == 3
     assert not panels.panels[3].isVisibleTo(panels)
+
+
+def test_a_panel_is_taken_off_the_grid_by_the_one_it_is_on(window):
+    """The X takes that analysis off, not whichever happens to be last."""
+    panels = analysis(window)
+    panels.set_count(4)
+
+    panels.panels[1].take_off.click()
+
+    assert panels.shown == [0, 2, 3]
+    assert not panels.panels[1].isVisibleTo(panels)
+    assert all(panels.panels[index].isVisibleTo(panels) for index in (0, 2, 3))
+    # the ones left close the gap: two on the first row, one on the second
+    assert [row.count() for row in panels.rows] == [2, 1]
+    assert panels.rows[0].indexOf(panels.panels[2]) == 1
+
+    # the panel taken off is the one that comes back
+    panels.add.click()
+    assert panels.shown == [0, 2, 3, 1]
 
 
 def test_the_panels_of_the_grid_can_be_resized(window):
@@ -616,10 +635,9 @@ def test_the_last_panel_can_be_taken_off_the_grid_too(window):
     panel.run()
     assert panel.figure.axes
 
-    panels.remove.click()
+    panels.panels[0].take_off.click()
 
     assert panels.count == 0
-    assert not panels.remove.isEnabled()
     assert not any(one.isVisibleTo(panels) for one in panels.panels)
     assert panels.empty.isVisibleTo(panels)
     # an empty grid holds nothing: no figure, no page, no result
@@ -661,7 +679,7 @@ def test_the_panels_only_offer_runs_they_can_work_on(window):
 
 def test_the_controls_come_in_two_rows(window):
     """Processing above plotting, and plotting directly above the picture."""
-    panel = panel_of(window, "Check convergence")
+    panel = panel_of(window, "Check equilibration")
     column = panel.layout()
 
     rows = [column.itemAt(i).widget() for i in range(column.count())]
@@ -670,7 +688,7 @@ def test_the_controls_come_in_two_rows(window):
 
 
 def test_the_options_fold_away_when_the_window_is_split_in_four(window):
-    panel = panel_of(window, "Check convergence")
+    panel = panel_of(window, "Check equilibration")
     assert panel.processing.isVisibleTo(panel)
 
     analysis(window).set_count(4)
@@ -694,9 +712,9 @@ def test_the_analyses_offered_include_every_workflow(window):
         assert flow.label in labels
 
 
-def test_the_convergence_check_runs_and_says_what_it_found(window):
+def test_the_equilibration_check_runs_and_says_what_it_found(window):
     window.session.project_dir = DATA / "cp2k"
-    panel = panel_of(window, "Check convergence")
+    panel = panel_of(window, "Check equilibration")
     panel.run()
 
     assert "temperature" in panel.summary.toPlainText()
@@ -707,7 +725,7 @@ def test_the_convergence_check_runs_and_says_what_it_found(window):
 
 def test_what_an_analysis_read_joins_the_runs_the_others_can_use(window):
     window.session.project_dir = DATA / "cp2k"
-    panel_of(window, "Check convergence").run()
+    panel_of(window, "Check equilibration").run()
 
     assert window.session.datasets
     dataset = next(iter(window.session.datasets.values()))
@@ -716,9 +734,9 @@ def test_what_an_analysis_read_joins_the_runs_the_others_can_use(window):
 
 
 def test_the_range_the_average_is_taken_over_can_be_changed(window):
-    """The processing row of the convergence check: from where, to where."""
+    """The processing row of the equilibration check: from where, to where."""
     window.session.project_dir = DATA / "cp2k"
-    panel = panel_of(window, "Check convergence")
+    panel = panel_of(window, "Check equilibration")
     panel.run()
 
     options = panel.processing.currentWidget()
@@ -741,7 +759,7 @@ def test_a_range_that_is_not_a_number_is_said_rather_than_guessed(window,
         lambda *args, **kwargs: shown.append(args[2]),
     )
     window.session.project_dir = DATA / "cp2k"
-    panel = panel_of(window, "Check convergence")
+    panel = panel_of(window, "Check equilibration")
     panel.processing.currentWidget().range.first.setText("halfway")
     panel.run()
 
@@ -785,7 +803,7 @@ def test_the_snapshots_are_run_and_written_out(window, tmp_path, monkeypatch):
 
 def test_an_analysis_that_makes_no_structures_offers_no_way_to_write_them(window):
     window.session.project_dir = DATA / "cp2k"
-    panel = panel_of(window, "Check convergence")
+    panel = panel_of(window, "Check equilibration")
     panel.run()
 
     assert not panel.save_frames.isVisible()

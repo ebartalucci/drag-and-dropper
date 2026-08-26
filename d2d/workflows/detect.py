@@ -7,7 +7,7 @@ someone who just wants to look at the run they are standing in. This is where
 the guessing lives, on its own, so that everything below it stays exact::
 
     detect(folder)                       everything that could be read here
-    detect(folder, "thermodynamics")     only what a convergence check needs
+    detect(folder, "thermodynamics")     only what an equilibration check needs
     detect_one(folder, "thermodynamics") the best of them, or an error
     role_files(folder, "cp2k", "atomic_orbitals", "topology")
                                          the files a role was chosen from

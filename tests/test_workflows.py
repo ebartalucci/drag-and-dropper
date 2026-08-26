@@ -1,9 +1,9 @@
 """
-Tests for the workflow layer: what a folder holds, and the convergence check.
+Tests for the workflow layer: what a folder holds, and the equilibration check.
 
 Detection is tested against folders built here rather than against the
 reference data, so that what is being checked is the rule and not one code's
-habits; the convergence arithmetic is tested against runs whose answer is
+habits; the equilibration arithmetic is tested against runs whose answer is
 known by construction - white noise settles at once, a run with a transient
 does not - and then against the reference runs, which have to come out
 sensible whatever code wrote them.
@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from d2d.analysers.convergence import (
-    convergence,
+from d2d.analysers.equilibration import (
+    equilibration,
     drift,
     equilibration_cut,
     settles,
@@ -266,7 +266,7 @@ def test_the_patterns_come_from_the_parsers_themselves():
     assert file_patterns("bader", "structure")["acf"] == ("ACF.dat",)
 
 
-# --- the arithmetic of convergence -----------------------------------------
+# --- the arithmetic of equilibration -----------------------------------------
 
 
 def test_white_noise_is_settled_from_the_start():
@@ -278,6 +278,29 @@ def test_a_transient_is_found_and_thrown_away():
     cut = equilibration_cut(with_transient(settle=800))
 
     assert 100 < cut < 1600, f"the transient was not found (cut {cut})"
+
+
+def test_a_short_transient_in_a_wandering_run_is_still_cut():
+    """
+    The case `equilibration_cut` alone gets wrong, and 'auto' must not.
+
+    A sharp ramp over 3% of a long run that wanders slowly costs nothing in
+    independent samples to keep, so the sampling criterion keeps it - and an
+    average over it is wrong all the same. 'auto' takes the later of that
+    criterion and `burn_in`, which is what catches this.
+    """
+    rng = np.random.default_rng(4)
+    n, ramp = 5000, 150
+    values = 300.0 + np.cumsum(rng.normal(0, 0.15, n))       # a slow wander
+    values -= values.mean() - 300.0
+    values += rng.normal(0, 6.0, n)                          # frame-to-frame noise
+    values[:ramp] -= 60.0 * (1.0 - np.arange(ramp) / ramp)   # a short transient
+
+    assert equilibration_cut(values) == 0, "the premise: the criterion keeps it"
+
+    report = equilibration(run_of(values), ["temperature"])
+
+    assert report["temperature"].cut >= ramp
 
 
 def test_what_is_left_after_the_cut_is_the_settled_part():
@@ -310,7 +333,7 @@ def test_a_drift_is_measured_per_picosecond():
 
 
 def test_the_report_reads_the_run_it_was_given():
-    report = convergence(run_of(with_transient()))
+    report = equilibration(run_of(with_transient()))
 
     assert set(report.quantities) == {"temperature", "potential"}
     assert report["temperature"].mean == pytest.approx(300.0, abs=2.0)
@@ -319,25 +342,25 @@ def test_the_report_reads_the_run_it_was_given():
     assert report["temperature"].gaussian
 
 
-def test_a_settled_run_is_called_converged():
-    report = convergence(run_of(noise()))
+def test_a_settled_run_is_called_equilibrated():
+    report = equilibration(run_of(noise()))
 
-    assert report.converged
-    assert "converged" in report.summary()
+    assert report.equilibrated
+    assert "equilibrated" in report.summary()
 
 
 def test_a_drifting_run_is_not():
     time = np.arange(2000, dtype=float) * 10.0
     values = 300.0 + 0.01 * time + noise(2000, mean=0.0, spread=1.0)
-    report = convergence(Thermodynamics(time=time, temperature=values))
+    report = equilibration(Thermodynamics(time=time, temperature=values))
 
     assert report["temperature"].drifting
-    assert not report.converged
+    assert not report.equilibrated
 
 
 def test_the_cut_can_be_said_rather_than_found():
     values = with_transient()
-    report = convergence(run_of(values), ["temperature"], cut=0.5)
+    report = equilibration(run_of(values), ["temperature"], cut=0.5)
 
     assert report["temperature"].cut == len(values) // 2
 
@@ -346,7 +369,7 @@ def test_the_end_of_the_range_can_be_said_as_well():
     """The average is taken over a stretch, not only from a point on."""
     values = noise(n=1000)
 
-    report = convergence(run_of(values), ["temperature"], cut=100, end=400)
+    report = equilibration(run_of(values), ["temperature"], cut=100, end=400)
     quantity = report["temperature"]
 
     assert (quantity.cut, quantity.end, quantity.n) == (100, 400, 300)
@@ -357,7 +380,7 @@ def test_the_end_of_the_range_can_be_said_as_well():
 @pytest.mark.parametrize("end, stops_at", [(None, None), (0.8, 800),
                                            (-200, 800), (800, 800)])
 def test_the_end_is_read_as_a_fraction_a_frame_or_a_count_back(end, stops_at):
-    report = convergence(run_of(noise(n=1000)), ["temperature"], cut=0,
+    report = equilibration(run_of(noise(n=1000)), ["temperature"], cut=0,
                          end=end)
 
     assert report["temperature"].end == stops_at
@@ -365,26 +388,26 @@ def test_the_end_is_read_as_a_fraction_a_frame_or_a_count_back(end, stops_at):
 
 def test_a_range_that_leaves_nothing_is_refused():
     with pytest.raises(ValueError, match="nothing of temperature is left"):
-        convergence(run_of(noise(n=1000)), ["temperature"], cut=600, end=400)
+        equilibration(run_of(noise(n=1000)), ["temperature"], cut=600, end=400)
 
 
 def test_a_quantity_the_run_does_not_hold_is_skipped():
-    report = convergence(run_of(noise()), ["temperature", "pressure"])
+    report = equilibration(run_of(noise()), ["temperature", "pressure"])
 
     assert set(report.quantities) == {"temperature"}
 
 
 def test_a_run_holding_none_of_them_says_what_it_holds():
     with pytest.raises(KeyError, match="temperature"):
-        convergence(Thermodynamics(time=np.arange(10.0), volume=np.ones(10)))
+        equilibration(Thermodynamics(time=np.arange(10.0), volume=np.ones(10)))
 
 
 # --- the workflow ----------------------------------------------------------
 
 
 def test_the_workflows_are_listed_with_what_they_answer():
-    assert "convergence" in available()
-    assert "settled" in available()["convergence"]
+    assert "equilibration" in available()
+    assert "settled" in available()["equilibration"]
 
 
 @pytest.mark.parametrize("folder,software", [
@@ -396,7 +419,7 @@ def test_a_reference_run_is_found_and_checked(folder, software):
     if not where.is_dir():
         pytest.skip(f"reference data for {software} is not available")
 
-    result = run_workflow("convergence", where)
+    result = run_workflow("equilibration", where)
 
     assert result.software == software
     assert result.values["quantities"]["temperature"]["n"] > 0
@@ -405,25 +428,25 @@ def test_a_reference_run_is_found_and_checked(folder, software):
 
 
 def test_the_files_can_be_named_instead_of_found():
-    from d2d.workflows import check_convergence
+    from d2d.workflows import check_equilibration
 
     ener = DATA / "cp2k" / "FAPbI3_4x4x4-pbe-npt-1.ener"
     if not ener.exists():
         pytest.skip("reference data for cp2k is not available")
 
-    result = check_convergence(files={"ener": ener}, software="cp2k")
+    result = check_equilibration(files={"ener": ener}, software="cp2k")
     assert result.values["quantities"]["potential"]["mean"] < 0
 
 
 def test_naming_files_without_a_code_is_refused():
-    from d2d.workflows import check_convergence
+    from d2d.workflows import check_equilibration
 
     with pytest.raises(ValueError, match="what wrote these files"):
-        check_convergence(files={"ener": "run-1.ener"})
+        check_equilibration(files={"ener": "run-1.ener"})
 
 
 def test_a_workflow_that_does_not_exist_says_which_do():
-    with pytest.raises(LookupError, match="convergence"):
+    with pytest.raises(LookupError, match="equilibration"):
         run_workflow("guess the answer", DATA)
 
 
@@ -435,7 +458,7 @@ def test_the_workflow_draws_into_a_figure_it_is_given():
     if not where.is_dir():
         pytest.skip("reference data for cp2k is not available")
 
-    result = run_workflow("convergence", where)
+    result = run_workflow("equilibration", where)
     figure = Figure()
     result.draw(figure=figure)
 
@@ -444,7 +467,7 @@ def test_the_workflow_draws_into_a_figure_it_is_given():
 
 
 def test_it_needs_something_to_look_at():
-    from d2d.workflows import check_convergence
+    from d2d.workflows import check_equilibration
 
     with pytest.raises(ValueError, match="nothing to look at"):
-        check_convergence()
+        check_equilibration()

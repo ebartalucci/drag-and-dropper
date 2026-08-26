@@ -447,12 +447,12 @@ run is in and get the answer — no code named, no file roles filled in:
 
     from d2d.workflows import run_workflow, available
 
-    result = run_workflow("convergence", "runs/npt")
+    result = run_workflow("equilibration", "runs/npt")
     print(result.summary)          # in words
     result.values                  # the same as numbers
     result.draw(figure)            # the picture that goes with it
 
-    python scripts/workflow.py convergence runs/npt -o convergence.png
+    python scripts/workflow.py equilibration runs/npt -o equilibration.png
     python scripts/workflow.py --detect runs/npt     # what is in that folder
     python scripts/workflow.py --list                # what workflows there are
 
@@ -464,7 +464,7 @@ The one place in the library allowed to guess, so that the parsing layer under
 it stays exact.
 
     detect(folder)                      everything that could be read here
-    detect(folder, "thermodynamics")    only what a convergence check needs
+    detect(folder, "thermodynamics")    only what an equilibration check needs
     detect_one(folder, "thermodynamics")the best of them, or an error
     role_files(folder, "cp2k", "atomic_orbitals", "topology")
                                         the files a role was chosen from
@@ -524,9 +524,9 @@ reference CP2K trajectory). `force_parse=True`, or the checkbox in the window,
 ranks it last instead and reads the code's own files again, which is what to do
 when the run has grown since it was saved.
 
-### Convergence: the first workflow
-`d2d/analysers/convergence.py` does the arithmetic, `d2d/plotters/convergence.py`
-draws it, and `d2d/workflows/convergence.py` ties the two to a folder. For each
+### Equilibration: the first workflow
+`d2d/analysers/equilibration.py` does the arithmetic, `d2d/plotters/equilibration.py`
+draws it, and `d2d/workflows/equilibration.py` ties the two to a folder. For each
 quantity (temperature and potential energy by default, any of them on request):
 
 * **mean ± spread**, computed after equilibration, not over the whole run;
@@ -535,19 +535,29 @@ quantity (temperature and potential energy by default, any of them on request):
   measures by how much (often a factor of 100);
 * **the drift**, a straight line through the run, in units per picosecond, and
   whether it is large enough to matter against the run's own spread;
-* **where the run settled**: the cut leaving the most independent samples,
-  which is the standard criterion and needs no threshold chosen. That is only
+* **where the run settled**: the later of two answers — the cut leaving the most
+  independent samples (the standard criterion, no threshold chosen) and the end
+  of the ramp the run started with (`burn_in`). The second is needed because the
+  first is fooled by a short, sharp transient in a long run that wanders slowly:
+  dropping 3% of the frames buys no independent samples, so the criterion keeps
+  them, and an average over the ramp is wrong all the same. `analysers/volume`
+  has always used this pair; the equilibration check now does too. That is only
   the start of the range: `end=` closes the other end, for a run whose tail
   should not count — a job that was killed, a restart written into the same
   file. `end=None` (default) is the end of the run, `end=0.8` four fifths of
   the way in, `end=4000` a frame, `end=-200` two hundred frames from the end;
 * **whether what is left looks like a bell curve** — skew and excess kurtosis —
-  which is what a converged run gives.
+  which is what an equilibrated run gives.
 
-The plot puts the run on the left with the discarded transient greyed out and
-the mean ± spread drawn over the rest, and its distribution on the right,
-sideways so it shares the axis, with the gaussian of the same mean and spread
-over it.
+The plot puts the run on the left with the discarded transient greyed out *and
+shaded*, a dashed line where the average starts labelled with the frame it falls
+on (`equilibrated from frame 600 (300 fs, 30% in)`) — and another where it stops
+when `end` was given — and the mean ± spread drawn over what lies between. Its
+distribution is on the right, taken over **that stretch only**, sideways so it
+shares the axis, titled with the frames that went into it, with the gaussian of
+the same mean and spread over it. The frame numbers on the marks are what a
+`cut=` or `end=` given by hand takes, so a guess that looks wrong can be read
+off the picture and corrected.
 
 ### Snapshots at the average volume
 For an NpT run: what did the box settle to, and which frames look like it —
@@ -746,10 +756,15 @@ than the files guessed. `Save…` writes a run out (see *Saving a parsed run*),
 `Forget` takes it out of the panels, `Look again` re-reads the folder after it
 has changed.
 
-*On the right*: one to four panels, `Add panel` / `Remove panel`. Each panel
-is an analysis, the run(s) it works on, and two rows of controls:
+*On the right*: one to four panels. `Add panel` puts the next one on the grid;
+the `✕` at the right of a panel takes that panel off, whichever one it is, and
+the panels left close the gap — a panel taken off keeps its plot and is the one
+that comes back when a panel is added again, unless it was the last on the grid,
+in which case an empty grid is taken as asking for a clean slate and every panel
+lets go of what it held. Each panel is an analysis, the run(s) it works on, and
+two rows of controls:
 
-    [ analysis ▾ ]  Run  Clear  Save… ▾  Options
+    [ analysis ▾ ]  Run  Clear  Save… ▾  Options  ✕
     [ the run(s) it works on ]
     [ data-processing options ]        what the numbers are worked out from
     [ plotting options ]               what the drawing looks like
@@ -767,7 +782,7 @@ holds the picture (png/pdf/svg/eps at a chosen dpi, or the page as `.html` or
 What the analyses are:
 
 * *Thermodynamic quantities*: its quantities, x axis and title.
-* *Check convergence*: the workflow. Processing: which quantities, against
+* *Check equilibration*: the workflow. Processing: which quantities, against
   what, and `average over auto to end` — the range the mean, the drift and the
   verdict are taken over (`auto`, a fraction like `0.2`, a frame like `500`,
   or `-100` for a hundred frames from the end). Plotting: title and bins. The

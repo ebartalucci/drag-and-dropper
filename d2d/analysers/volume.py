@@ -17,7 +17,7 @@ file gives the frames one instead.
 Two things it takes care of, both of which change which structures come out:
 
 * the average is taken over the equilibrated part of the run, found the same
-  way `analysers.convergence` finds it, so a box still relaxing does not drag
+  way `analysers.equilibration` finds it, so a box still relaxing does not drag
   the average - and `cut` says where by hand when that is wanted;
 * the frames closest to that average are, left alone, consecutive: neighbours
   in an MD run have almost the same volume, so the ten best are ten views of
@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .convergence import (
+from .equilibration import (
     averaging_end,
     burn_in,
     equilibration_cut,

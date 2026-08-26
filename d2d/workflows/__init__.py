@@ -6,10 +6,10 @@ a run is in, and get the answer::
 
     from d2d.workflows import run_workflow, available
 
-    result = run_workflow("convergence", "runs/npt")
+    result = run_workflow("equilibration", "runs/npt")
     print(result.summary)
 
-    available()                  # {'convergence': 'Has this run settled? ...'}
+    available()                  # {'equilibration': 'Has this run settled? ...'}
 
 Two things live here. `detect` works out what a folder holds - the one place
 in the library allowed to guess, so that the parsing layer underneath stays
@@ -26,12 +26,12 @@ from .base_workflow import (
     read_runs,
     run_workflow,
 )
-from .convergence import check_convergence
 from .detect import Candidate, detect, detect_one, role_files
+from .equilibration import check_equilibration
 from .snapshots import average_volume_snapshots
 
 __all__ = [
     "run_workflow", "available", "WORKFLOWS", "Workflow", "Result", "read_runs",
-    "check_convergence", "average_volume_snapshots",
+    "check_equilibration", "average_volume_snapshots",
     "detect", "detect_one", "role_files", "Candidate",
 ]

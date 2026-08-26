@@ -1,17 +1,17 @@
 """
-Analyser: convergence
+Analyser: equilibration
 
 Has this run settled? The question everyone asks of an MD run before using
 anything from it, answered off a core Thermodynamics and nothing else::
 
-    report = convergence(thermo)                     # temperature, potential
-    report = convergence(thermo, ["pressure"], cut=0.2)
+    report = equilibration(thermo)                     # temperature, potential
+    report = equilibration(thermo, ["pressure"], cut=0.2)
     print(report.summary())
 
 For each quantity it gives the mean and how much it wanders, the drift (a
 straight line through it, in units per picosecond), where the run appears to
-have settled, and whether what is left looks like the bell curve a converged
-run gives.
+have settled, and whether what is left looks like the bell curve an
+equilibrated run gives.
 
 Two things make those numbers honest rather than decorative:
 
@@ -22,7 +22,7 @@ Two things make those numbers honest rather than decorative:
 * the average of a run that has not equilibrated says nothing, so everything
   is computed after the point where the run settled, not over the whole of it.
 
-Nothing here draws: `plotters.convergence` takes what this returns.
+Nothing here draws: `plotters.equilibration` takes what this returns.
 """
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ class Quantity:
 
 
 @dataclass
-class Convergence:
+class Equilibration:
     """What became of a whole run: one Quantity each, and how to say it."""
 
     quantities: dict[str, Quantity] = field(default_factory=dict)
@@ -117,7 +117,7 @@ class Convergence:
         return iter(self.quantities.values())
 
     @property
-    def converged(self) -> bool:
+    def equilibrated(self) -> bool:
         """Whether every quantity settled and none of them still drifts."""
         return all(q.settled and not q.drifting for q in self)
 
@@ -125,19 +125,19 @@ class Convergence:
         """The whole thing as text, for a terminal or a panel."""
         source = self.metadata.get("source", "")
         head = [f"{self.metadata.get('code', '')} {source}".strip(),
-                f"verdict: {'converged' if self.converged else 'not settled yet'}",
+                f"verdict: {'equilibrated' if self.equilibrated else 'not settled yet'}",
                 ""]
         return "\n".join(head + [q.summary() + "\n" for q in self])
 
 
-def convergence(
+def equilibration(
     thermo,
     quantities=("temperature", "potential"),
     *,
     x: str = "time",
     cut="auto",
     end=None,
-) -> Convergence:
+) -> Equilibration:
     """
     Look at a run and say whether it has settled.
 
@@ -153,8 +153,9 @@ def convergence(
         The quantity the run is measured along, 'time' by default and 'step'
         when a run has no time.
     cut
-        Where equilibration ends: 'auto' (default) finds it per quantity, a
-        fraction (0.2 = drop the first fifth), or a frame number.
+        Where equilibration ends: 'auto' (default) finds it per quantity - the
+        later of `equilibration_cut` and `burn_in`, see `_cut_of` - a fraction
+        (0.2 = drop the first fifth), or a frame number.
     end
         Where the averaging stops: None (default) is the end of the run, a
         fraction (0.8 = stop four fifths of the way in), or a frame number.
@@ -163,7 +164,7 @@ def convergence(
 
     Returns
     -------
-    Convergence.
+    Equilibration.
     """
     wanted = [quantities] if isinstance(quantities, str) else list(quantities)
     axis = _axis(thermo, x)
@@ -182,7 +183,7 @@ def convergence(
             f"{', '.join(thermo.available())}"
         )
 
-    return Convergence(found, x=x, x_unit=_unit_of(thermo, x),
+    return Equilibration(found, x=x, x_unit=_unit_of(thermo, x),
                        metadata=dict(getattr(thermo, "metadata", {})))
 
 
@@ -355,11 +356,22 @@ def drift(axis, values) -> float:
 
 
 def _cut_of(values, cut) -> int:
-    """Where to start looking: worked out, or said by the caller."""
+    """
+    Where to start looking: worked out, or said by the caller.
+
+    Worked out, it is the later of the two things that can be meant by it -
+    the same rule `analysers.volume` uses, and for the same reason. On its own
+    `equilibration_cut` is fooled by a short, sharp transient in a long run
+    that wanders slowly: the ramp is a couple of percent of the frames, so
+    dropping it does not buy independent samples and the criterion keeps it,
+    even though the ramp is exactly what must not go into an average. `burn_in`
+    asks the other question - where did the run stop trending - and the later
+    of the two answers is the honest one.
+    """
     if isinstance(cut, str):
         if cut.strip().lower() != "auto":
             raise ValueError(f"cut is 'auto', a fraction or a frame, not {cut!r}")
-        return equilibration_cut(values)
+        return max(equilibration_cut(values), burn_in(values))
 
     if isinstance(cut, float) and 0.0 <= cut < 1.0:
         return int(len(values) * cut)

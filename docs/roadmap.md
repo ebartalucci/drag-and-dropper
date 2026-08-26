@@ -123,7 +123,7 @@ Inputs tab and the Analysis tab. Nobody else offers this, and the codebase is mo
 | Cross-run plots: "plot volume vs temperature across this series", offered automatically | 3.5 d |
 | Queue-aware status: a user-triggered `squeue -u $USER` over the existing ssh, stamped "as of 14:32" | 2 d |
 
-**Ships:** generate a ladder → submit → sync → converge → plot, without leaving the window.
+**Ships:** generate a ladder → submit → sync → check equilibration → plot, without leaving the window.
 
 *Cross-run plots are overlay plots with a known axis, which is why this follows phase 2 rather than
 duplicating it.*
@@ -162,7 +162,7 @@ makes d2d usable where there is no GUI: a cluster job script.
 |---|---|
 | `LICENSE` (MIT or BSD) and a real `README.md` — it currently holds agent instructions | 0.5 d |
 | Public repository, tagged release, Zenodo DOI to cite | 0.5 d |
-| A `d2d` console script: `d2d workflow convergence runs/npt`, `d2d detect`, `d2d gui` | 2 d |
+| A `d2d` console script: `d2d workflow equilibration runs/npt`, `d2d detect`, `d2d gui` | 2 d |
 | Split `gui/inputs_tab.py` (2483 lines) and `gui/analyses.py` along their natural seams | 3 d |
 
 **Ships:** v1.0 — installable, citable, and runnable from a batch script.
@@ -190,5 +190,5 @@ language, hydrogen bonding, secondary structure and contact maps — a large amo
 where MDAnalysis, VMD and PyMOL are entrenched and users will not switch.
 
 The differentiator is the Lab deck + Inputs + sync half: nobody else offers "generate a temperature
-ladder, send it to the cluster, submit it, sync it back, check convergence" in one window. Deepen
+ladder, send it to the cluster, submit it, sync it back, check equilibration" in one window. Deepen
 materials and MD, and make the workflow half excellent.

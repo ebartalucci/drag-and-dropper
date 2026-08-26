@@ -1,9 +1,9 @@
 """
-Workflow: check convergence
+Workflow: check equilibration
 
 Point it at the folder a run is in and it says whether the run has settled::
 
-    result = check_convergence("runs/npt")
+    result = check_equilibration("runs/npt")
     print(result.summary)
 
 It finds the files itself (see detect), reads them, looks at the temperature
@@ -11,7 +11,7 @@ and the potential energy, and gives back both the verdict and the picture that
 goes with it. When the guessing gets it wrong, or there is nothing to guess
 from, the files can be named instead::
 
-    check_convergence(files={"ener": "run-1.ener"}, software="cp2k")
+    check_equilibration(files={"ener": "run-1.ener"}, software="cp2k")
 
 A run this library has already parsed and saved is used in preference to the
 files it came from, since it holds the same thing and loads in a moment.
@@ -22,12 +22,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..analysers.convergence import convergence
+from ..analysers.equilibration import equilibration
 
 QUANTITIES = ("temperature", "potential")
 
 
-def check_convergence(
+def check_equilibration(
     folder=None,
     *,
     files: dict | None = None,
@@ -80,18 +80,18 @@ def check_convergence(
     thermo, files, software = _run_to_look_at(
         folder, files, software, data, force_parse, options
     )
-    report = convergence(thermo, quantities, x=x, cut=cut, end=end)
+    report = equilibration(thermo, quantities, x=x, cut=cut, end=end)
 
     def draw(figure=None, **drawing):
-        from ..plotters.convergence import plot_convergence
+        from ..plotters.equilibration import plot_equilibration
 
-        return plot_convergence(report, thermo, figure=figure, **drawing)
+        return plot_equilibration(report, thermo, figure=figure, **drawing)
 
     if output_file:
         draw(output_file=output_file)
 
     return Result(
-        workflow="convergence",
+        workflow="equilibration",
         data=thermo,
         summary=report.summary(),
         values=_numbers(report),
@@ -116,7 +116,7 @@ def _run_to_look_at(folder, files, software, data, force_parse, options):
     if files and software is None:
         raise ValueError(
             "say what wrote these files, e.g. "
-            "check_convergence(files={'ener': 'run-1.ener'}, "
+            "check_equilibration(files={'ener': 'run-1.ener'}, "
             "software='cp2k'), or give a folder to look in"
         )
     if not files and folder is None:
@@ -125,7 +125,7 @@ def _run_to_look_at(folder, files, software, data, force_parse, options):
             "themselves, or a run already parsed"
         )
 
-    read = read_runs(WORKFLOWS["convergence"], folder, files, software,
+    read = read_runs(WORKFLOWS["equilibration"], folder, files, software,
                      force_parse, **options)
     return (read["runs"]["thermodynamics"],
             read["files"].get("thermodynamics", {}),
@@ -135,7 +135,7 @@ def _run_to_look_at(folder, files, software, data, force_parse, options):
 def _numbers(report) -> dict:
     """The report as plain numbers, for whatever wants them rather than words."""
     return {
-        "converged": report.converged,
+        "equilibrated": report.equilibrated,
         "quantities": {
             quantity.name: {
                 "mean": quantity.mean,
