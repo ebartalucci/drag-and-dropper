@@ -2,6 +2,9 @@
 Core component:
 AtomicOrbitals
 
+Author: Ettore Bartalucci, Evan Vasey
+Affiliation: EPFL Lausanne
+
 Description:
 The core AtomicOrbitals dataclass holds the molecular orbitals of a
 calculation as the basis set writes them: one coefficient per atomic orbital

@@ -2,6 +2,9 @@
 Core component:
 Quantities
 
+Author: Ettore Bartalucci, Evan Vasey
+Affiliation: EPFL Lausanne
+
 Description:
 The canonical names of the physical quantities the core data structures hold,
 their dimension, and the aliases users and codes are allowed to call them by.

@@ -2,6 +2,9 @@
 Core component:
 Elements
 
+Author: Ettore Bartalucci, Evan Vasey
+Affiliation: EPFL Lausanne
+
 Description:
 The chemical symbols, and the one thing every structure parser needs: turning
 whatever a file calls an atom ('PB', 'Hnn', 'CA', 'C.ar', 'O1') into a chemical

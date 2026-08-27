@@ -2,7 +2,7 @@
 Core component:
 Trajectory
 
-Author: Ettore Bartalucci
+Author: Ettore Bartalucci, Evan Vasey
 Affiliation: EPFL Lausanne
 
 Description:
