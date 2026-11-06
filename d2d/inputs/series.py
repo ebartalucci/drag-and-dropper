@@ -306,6 +306,7 @@ def _one(base: Run, axes, combination) -> Run:
     for axis, (position, value) in zip(axes, combination):
         shown = _vary(run, axis, value)
         levels.append(level_name(position, axis.name, shown))
+        run.parameters[axis.name] = _plain(value)
 
     run.name = "/".join(filter(None, [base.name] + levels))
     return run
@@ -316,8 +317,19 @@ def _together(base: Run, axes, position: int) -> Run:
     run = base.copy()
     pairs = [(axis.name, _vary(run, axis, axis.values[position - 1]))
              for axis in axes]
+    for axis in axes:
+        run.parameters[axis.name] = _plain(axis.values[position - 1])
     run.name = "/".join(filter(None, [base.name, joined_name(position, pairs)]))
     return run
+
+
+def _plain(value):
+    """A value as the manifest keeps it: a number when it is one."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return Path(str(value)).stem if Path(str(value)).suffix else str(value)
+    return int(number) if number.is_integer() and "." not in str(value) else number
 
 
 def _abreast(axes) -> int:

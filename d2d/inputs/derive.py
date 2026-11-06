@@ -145,6 +145,10 @@ class Run:
     # the files that are not the deck: the launcher, the structure it starts
     # from. What makes a folder a run rather than an input file.
     attachments: list = field(default_factory=list)
+    # what was varied to make it, when it is one of a series: written beside
+    # the deck as '.d2d_series.json', which is what lets the Analysis tab put
+    # the runs of a series against the temperature they were run at
+    parameters: dict = field(default_factory=dict)
 
     def write(self, folder, filename: str | None = None) -> list[Path]:
         """
@@ -172,6 +176,9 @@ class Run:
             )
         written = self.deck.write(folder / (filename or self.deck.main))
         written += [attachment.write(folder) for attachment in self.attachments]
+        if self.parameters:
+            from ..workflows.series import write_manifest
+            write_manifest(folder, self.parameters)
         return written
 
     def clashes(self, filename: str | None = None) -> list[str]:
@@ -205,7 +212,7 @@ class Run:
     def copy(self) -> "Run":
         """This run again, so that changing one does not change the other."""
         return Run(self.name, self.deck.copy(), list(self.changes),
-                   list(self.notes), list(self.attachments))
+                   list(self.notes), list(self.attachments), dict(self.parameters))
 
     def describe(self) -> str:
         said = f"{self.name or '.'}: " + ("; ".join(self.changes) or "unchanged")

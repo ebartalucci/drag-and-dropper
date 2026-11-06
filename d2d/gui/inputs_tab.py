@@ -579,6 +579,7 @@ class InputsTab(QWidget):
                             "the launch script")
         browse = QPushButton("…")
         browse.setMaximumWidth(30)
+        browse.setProperty("compact", True)   # a glyph, not a word
         browse.clicked.connect(self.choose_script)
 
         row = QHBoxLayout()
@@ -794,6 +795,7 @@ class InputsTab(QWidget):
                                        "the finished run's folder", folders=True)
         browse = QPushButton("…")
         browse.setMaximumWidth(30)
+        browse.setProperty("compact", True)   # a glyph, not a word
         browse.clicked.connect(self.choose_source)
 
         where = QHBoxLayout()
@@ -810,6 +812,7 @@ class InputsTab(QWidget):
                                  "the file to start from")
         file_browse = QPushButton("…")
         file_browse.setMaximumWidth(30)
+        file_browse.setProperty("compact", True)   # a glyph, not a word
         file_browse.clicked.connect(self.choose_source_file)
 
         out_of = QHBoxLayout()
@@ -1018,6 +1021,7 @@ class InputsTab(QWidget):
         button = QPushButton("←")
         button.setCheckable(True)
         button.setMaximumWidth(28)
+        button.setProperty("compact", True)   # a glyph, not a word
         button.setToolTip(
             f"{what}: press this, then click or double-click the "
             f"{'folder' if folders else 'file'} in Projects, above"
@@ -1812,6 +1816,7 @@ class InputsTab(QWidget):
 
         browse = QPushButton("…")
         browse.setMaximumWidth(30)
+        browse.setProperty("compact", True)   # a glyph, not a word
         browse.clicked.connect(lambda: self._choose_motion(box))
 
         keep = QPushButton("Save…")

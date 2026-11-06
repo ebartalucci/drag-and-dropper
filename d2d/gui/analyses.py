@@ -31,63 +31,68 @@ HTML of a page, and says what it found:
     canvas="page"     draws nothing, an Outcome whose html is the page
 
 The drawing itself is always the library's own plotter or workflow; nothing
-here reimplements one.
+here reimplements one. The `run` calls live in `d2d.figures`, which needs no
+Qt, so that a figure saved with its code is redrawn by a script with exactly
+the call the panel made.
 """
 from __future__ import annotations
+
+from pathlib import Path
 
 from dataclasses import dataclass
 from typing import Callable
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QWidget,
 )
 
-from ..analysers.rashba import rashba_split
-from ..analysers.spin_texture import spin_texture
-from ..analysers.alignment import align, plane_minima, reference
-from ..plotters import (
-    build_alignment_figure,
-    build_bandstructure_figure,
-    build_dos_figure,
-    build_spin_texture_figure,
-    overlay_rashba_fit,
-    build_potential_figure,
-    plot_charges,
-    plot_levels,
-    plot_orbital,
-    plot_thermo,
-    view_molecule,
-)
-from ..plotters.charges import (
-    CHARGES,
-    LABELS,
-    is_charge,
-    is_electron_count,
-    protons_from_text,
+from ..analysers.alignment import plane_minima
+from ..analysers.octahedra import FRAME_QUANTITIES as FRAME_OCTAHEDRA
+from ..analysers.octahedra import QUANTITIES as OCTAHEDRA
+from ..analysers.polyhedra import DEFAULT_CUTOFF, HALIDES, METALS
+# the drawing itself lives in the library, where it needs no Qt; the names
+# are kept here as well, since this is where an analysis is put together
+from ..figures import (  # noqa: F401
+    Outcome,
+    _constant_quantities,
+    _is_run,
+    _main_frame,
+    draw_alignment,
+    draw_bands,
+    draw_dos,
+    draw_framework,
+    draw_levels,
+    draw_molecule,
+    draw_msd,
+    draw_orbital,
+    draw_orientation,
+    draw_rashba,
+    draw_rdf,
+    draw_series,
+    draw_spin_texture,
+    draw_thermo,
+    run_equilibration,
+    run_snapshots,
 )
 from ..plotters.alignment import ORIGINS
-from ..plotters.molecule3d import STYLES, render_side_plot
-from ..workflows import average_volume_snapshots, check_equilibration
-
-
-@dataclass
-class Outcome:
-    """What came of running an analysis."""
-
-    html: str | None = None      # the page, when it draws one
-    summary: str = ""            # what it found, in words
-    save: Callable | None = None # writes what it made, when it makes anything
+from ..plotters.charges import CHARGES, is_electron_count, protons_from_text
+from ..plotters.molecule3d import STYLES
 
 
 @dataclass(frozen=True)
@@ -141,6 +146,13 @@ class Analysis:
         given names, which is the case that structure alone cannot serve.
         """
         return self.names[index] if index < len(self.names) else structure
+
+
+class Many(tuple):
+    """
+    A slot that takes several runs rather than one: the runs of a series.
+    Its kinds are the core data structures any of them may be.
+    """
 
 
 def takes(slot) -> tuple:
@@ -353,12 +365,6 @@ class ThermoPlotting(QuantityChoice):
                     title=self.title.text().strip() or None)
 
 
-def draw_thermo(figure, runs, values) -> Outcome:
-    plot_thermo(values["quantity"], runs["thermodynamics"].data,
-                x=values["x"], title=values["title"], figure=figure)
-    return Outcome()
-
-
 # --- a structure in 3D -----------------------------------------------------
 
 BY_ELEMENT = "element (no scale)"
@@ -394,11 +400,34 @@ class FrameChoice(Options):
 
 
 class Molecule3DPlotting(Options):
-    """What paints the atoms of a 3D view, and how they are drawn."""
+    """
+    What paints the atoms of a 3D view, and how they are drawn.
+
+    Four tabs, so that the whole of it fits in the height of one row: what
+    the colours stand for, how the atoms and bonds look, the framework (the
+    box and the polyhedra), and how a trajectory is played.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
+        tabs = QTabWidget()
+        tabs.setDocumentMode(True)
+        tabs.addTab(self._colour_tab(), "colour")
+        tabs.addTab(self._atoms_tab(), "atoms")
+        tabs.addTab(self._framework_tab(), "framework")
+        tabs.addTab(self._trajectory_tab(), "trajectory")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(tabs)
+
+        self._on_side_plot_changed(self.side_plot.currentText())
+        self._on_polyhedra_toggled(self.polyhedra.isChecked())
+
+    # --- the tabs ---------------------------------------------------------
+
+    def _colour_tab(self) -> QWidget:
         self.color_by = QComboBox()
         self.color_by.setToolTip(
             "the per-atom quantity the colour of an atom stands for; the "
@@ -422,30 +451,158 @@ class Molecule3DPlotting(Options):
         self.size_by.setToolTip("draw the atoms larger where this is larger")
 
         self.colormap = QComboBox()
+        self.colormap.setEditable(True)
         self.colormap.addItems(["bwr_r", "bwr", "coolwarm", "seismic",
-                                "viridis", "plasma", "gray"])
+                                "viridis", "plasma", "gray", "weight"])
         self.colormap.setToolTip(
             "bwr_r is red where the value is negative, as charges are usually "
-            "drawn; bwr is the other way round"
+            "drawn; bwr is the other way round. Any matplotlib map can be "
+            "typed in, and '_r' reverses one"
         )
-        self.style = QComboBox()
-        self.style.addItems(STYLES)
 
         self.vmin = QLineEdit()
         self.vmax = QLineEdit()
         for box in (self.vmin, self.vmax):
             box.setPlaceholderText("(auto)")
             box.setMaximumWidth(70)
+        scale = QHBoxLayout()
+        scale.setContentsMargins(0, 0, 0, 0)
+        scale.addWidget(self.vmin)
+        scale.addWidget(QLabel("to"))
+        scale.addWidget(self.vmax)
+        scale.addStretch(1)
+        limits = QWidget()
+        limits.setLayout(scale)
 
+        left = _form()
+        left.addRow("colour by", self.color_by)
+        left.addRow("size by", self.size_by)
+        self.protons_row = QLabel("protons")
+        left.addRow(self.protons_row, self.protons)
+        right = _form()
+        right.addRow("colours", self.colormap)
+        right.addRow("scale", limits)
+        return _columns(left, right)
+
+    def _atoms_tab(self) -> QWidget:
+        self.style = QComboBox()
+        self.style.addItems(STYLES)
+
+        self.atom_radius = _spin(0.05, 3.0, 0.32, 0.02,
+                                 "radius of the spheres, Å (a fraction of the "
+                                 "van der Waals radius in spacefill)")
+        self.stick_radius = _spin(0.02, 1.0, 0.12, 0.02,
+                                  "radius of the bond sticks, Å")
+
+        self.bonds = QComboBox()
+        self.bonds.addItems(["auto", "file", "none"])
+        self.bonds.setToolTip(
+            "auto: worked out from the distances; file: the ones the file "
+            "states (a .mol2, CONECT records), auto when it states none; "
+            "none: no bond at all"
+        )
+
+        self.hide = QLineEdit()
+        self.hide.setPlaceholderText("(e.g. H C N)")
+        self.hide.setToolTip(
+            "elements not to draw: the organic cations of a hybrid "
+            "perovskite, to look at the framework alone"
+        )
+
+        self.background = QComboBox()
+        self.background.setEditable(True)
+        self.background.addItems(["white", "black", "#f4f4f4", "#1e1e1e"])
+        self.background.setToolTip("background of the viewer: a name or #rrggbb")
+
+        left = _form()
+        left.addRow("style", self.style)
+        left.addRow("atom radius", self.atom_radius)
+        left.addRow("stick radius", self.stick_radius)
+        right = _form()
+        right.addRow("bonds", self.bonds)
+        right.addRow("hide", self.hide)
+        right.addRow("background", self.background)
+        return _columns(left, right)
+
+    def _framework_tab(self) -> QWidget:
         self.cell = QCheckBox("cell")
         self.cell.setChecked(True)
-        self.cell.setToolTip("draw the edges of the box, when there is one")
+        self.cell.setToolTip(
+            "draw the edges of the box, when there is one; along a trajectory "
+            "it follows the box of every frame, as an NPT run changes it"
+        )
+        self.cell_color = QComboBox()
+        self.cell_color.setEditable(True)
+        self.cell_color.addItems(["grey", "black", "#1f77b4", "white"])
 
+        self.polyhedra = QCheckBox("polyhedra")
+        self.polyhedra.setToolTip(
+            "the coordination polyhedra: by default the halides around every "
+            "metal - the octahedra of a metal-halide framework. A centre with "
+            "fewer halides in reach (five, four, three) gets the polyhedron "
+            "it has"
+        )
+        self.polyhedra.toggled.connect(self._on_polyhedra_toggled)
+        self.centers = QLineEdit()
+        self.centers.setPlaceholderText("(metals)")
+        self.centers.setToolTip("elements at the centre, e.g. 'Pb Sn'; empty "
+                                "is every usual framework metal")
+        self.vertices = QLineEdit()
+        self.vertices.setPlaceholderText("(halides)")
+        self.vertices.setToolTip("elements at the corners, e.g. 'I Br'; empty "
+                                 "is every halide")
+        self.cutoff = _spin(1.0, 8.0, DEFAULT_CUTOFF, 0.1,
+                            "largest centre-corner distance, Å")
+        self.opacity = _spin(0.0, 1.0, 0.5, 0.05, "0 is invisible, 1 opaque")
+        self.poly_paint = QComboBox()
+        self.poly_paint.addItem("(the colour above)", None)
+        for name, (label, unit) in OCTAHEDRA.items():
+            self.poly_paint.addItem(f"{label}" + (f" ({unit})" if unit else ""), name)
+        self.poly_paint.setToolTip(
+            "paint each octahedron by how distorted or tilted it is, frame by "
+            "frame, on one scale for the run (viridis)"
+        )
+        self.poly_color = QComboBox()
+        self.poly_color.setEditable(True)
+        self.poly_color.addItems(["element", "#7f7fbf", "#2ca02c", "#ff7f0e",
+                                  "#1f77b4", "grey"])
+        self.poly_color.setToolTip("'element' takes the colour of the atom at "
+                                   "the centre; or a name or #rrggbb")
+        self.edges = QCheckBox("edges")
+        self.edges.setChecked(True)
+        self.edges.setToolTip("draw the edges of the polyhedra")
+
+        boxes = QHBoxLayout()
+        boxes.setContentsMargins(0, 0, 0, 0)
+        boxes.addWidget(self.polyhedra)
+        boxes.addWidget(self.edges)
+        boxes.addWidget(self.cell)
+        boxes.addStretch(1)
+        ticks = QWidget()
+        ticks.setLayout(boxes)
+
+        left = _form()
+        left.addRow(ticks)
+        left.addRow("centres", self.centers)
+        left.addRow("corners", self.vertices)
+        right = _form()
+        right.addRow("cutoff", self.cutoff)
+        right.addRow("opacity", self.opacity)
+        right.addRow("colour", self.poly_color)
+        right.addRow("paint by", self.poly_paint)
+        right.addRow("cell colour", self.cell_color)
+        self._polyhedra_controls = (self.poly_paint, self.centers, self.vertices,
+                                    self.cutoff,
+                                    self.opacity, self.poly_color, self.edges)
+        return _columns(left, right)
+
+    def _trajectory_tab(self) -> QWidget:
         # the panel beside a trajectory: a per-frame quantity with a marker
         # riding the frame being shown
         self.side_plot = QComboBox()
         self.side_plot.addItems(["none", "average volume",
-                                 "thermodynamic quantity", "equilibration"])
+                                 "thermodynamic quantity", "equilibration",
+                                 "framework descriptor"])
         self.side_plot.setToolTip(
             "a plot beside the trajectory, with a red marker on the frame being "
             "shown; volume comes from the trajectory, the others from a "
@@ -457,44 +614,59 @@ class Molecule3DPlotting(Options):
         self.side_quantity.addItems(["potential", "kinetic", "temperature",
                                      "pressure", "conserved", "total_energy"])
         self.side_quantity.setToolTip("which thermodynamic quantity the side plot follows")
+        self.side_descriptor = QComboBox()
+        for name, (label, _) in OCTAHEDRA.items():
+            self.side_descriptor.addItem(f"{label} ({name.replace('_', ' ')})", name)
+        for name in ("bridge_angle", "tilt_a", "tilt_b", "tilt_c"):
+            self.side_descriptor.addItem(name.replace("_", " "), name)
+        self.side_descriptor.setToolTip("the per-frame mean over the octahedra "
+                                        "that the side plot follows")
 
-        scale = QHBoxLayout()
-        scale.setContentsMargins(0, 0, 0, 0)
-        scale.addWidget(self.vmin)
-        scale.addWidget(QLabel("to"))
-        scale.addWidget(self.vmax)
-        limits = QWidget()
-        limits.setLayout(scale)
+        self.animate = QCheckBox("play the run")
+        self.animate.setChecked(True)
+        self.animate.setToolTip("animate a trajectory; unticked draws the "
+                                "frame chosen above alone")
+        self.max_frames = QSpinBox()
+        self.max_frames.setRange(2, 5000)
+        self.max_frames.setValue(200)
+        self.max_frames.setToolTip(
+            "most frames put in the animation; a longer run is subsampled "
+            "evenly (a large system gets fewer, to keep the page small)"
+        )
+        self.interval = QSpinBox()
+        self.interval.setRange(10, 5000)
+        self.interval.setSingleStep(20)
+        self.interval.setValue(120)
+        self.interval.setSuffix(" ms")
+        self.interval.setToolTip("time between two frames when playing; the "
+                                 "page has a speed control on top of this")
 
-        left = QFormLayout()
-        left.setContentsMargins(0, 0, 0, 0)
-        left.addRow("colour by", self.color_by)
-        left.addRow("size by", self.size_by)
-        self.protons_row = QLabel("protons")
-        left.addRow(self.protons_row, self.protons)
-
-        right = QFormLayout()
-        right.setContentsMargins(0, 0, 0, 0)
-        right.addRow("colours", self.colormap)
-        right.addRow("style", self.style)
-        right.addRow("scale", limits)
+        left = _form()
+        left.addRow(self.animate)
+        left.addRow("frames", self.max_frames)
+        left.addRow("frame time", self.interval)
+        right = _form()
         right.addRow("side plot", self.side_plot)
         self.side_quantity_row = QLabel("quantity")
         right.addRow(self.side_quantity_row, self.side_quantity)
+        self.side_descriptor_row = QLabel("descriptor")
+        right.addRow(self.side_descriptor_row, self.side_descriptor)
+        return _columns(left, right)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(left, 3)
-        layout.addLayout(right, 2)
-        layout.addWidget(self.cell)
-
-        self._on_side_plot_changed(self.side_plot.currentText())
+    # --- reacting ---------------------------------------------------------
 
     def _on_side_plot_changed(self, choice: str) -> None:
         """The quantity only means something for the thermodynamics-based plots."""
         needs_quantity = choice in ("thermodynamic quantity", "equilibration")
         for widget in (self.side_quantity, self.side_quantity_row):
             widget.setVisible(needs_quantity)
+        framework = choice == "framework descriptor"
+        for widget in (self.side_descriptor, self.side_descriptor_row):
+            widget.setVisible(framework)
+
+    def _on_polyhedra_toggled(self, on: bool) -> None:
+        for widget in self._polyhedra_controls:
+            widget.setEnabled(on)
 
     def refresh(self, dataset) -> None:
         """
@@ -510,6 +682,27 @@ class Molecule3DPlotting(Options):
         _refill(self.color_by, [BY_ELEMENT] + quantities, charge or BY_ELEMENT)
         _refill(self.size_by, [SAME_SIZE] + quantities, SAME_SIZE)
         self._on_quantity_changed(self.color_by.currentText())
+
+        # a quantity with one value on every atom (the B factor most codes
+        # write as 0.00) is offered still, but greyed and said to be so
+        flat = (_constant_quantities(_main_frame(dataset), quantities)
+                if dataset is not None else {})
+        for combo in (self.color_by, self.size_by):
+            for row in range(combo.count()):
+                name = combo.itemText(row)
+                if name in flat:
+                    combo.setItemData(row, QColor("#9aa5ae"), Qt.ForegroundRole)
+                    combo.setItemData(
+                        row, f"{name} is {flat[name]:.4g} on every atom of this "
+                        "run: the file carries nothing to tell them apart",
+                        Qt.ToolTipRole)
+
+        # say what a framework would be made of, so 'auto' is not a guess
+        metals, halides = _framework_elements(dataset)
+        self.centers.setPlaceholderText(
+            f"(auto: {' '.join(metals)})" if metals else "(metals: none here)")
+        self.vertices.setPlaceholderText(
+            f"(auto: {' '.join(halides)})" if halides else "(halides: none here)")
 
     def _on_quantity_changed(self, name: str) -> None:
         """
@@ -527,18 +720,76 @@ class Molecule3DPlotting(Options):
     def values(self) -> dict:
         color_by = self.color_by.currentText()
         size_by = self.size_by.currentText()
+        poly_color = self.poly_color.currentText().strip()
         return {
             "color_by": None if color_by == BY_ELEMENT else color_by,
             "size_by": None if size_by == SAME_SIZE else size_by,
             "protons": protons_from_text(self.protons.text()),
-            "colormap": self.colormap.currentText(),
+            "colormap": self.colormap.currentText().strip() or "bwr_r",
             "style": self.style.currentText(),
             "vmin": _number(self.vmin.text(), "the bottom of the scale"),
             "vmax": _number(self.vmax.text(), "the top of the scale"),
+            "atom_radius": self.atom_radius.value(),
+            "stick_radius": self.stick_radius.value(),
+            "bonds": self.bonds.currentText(),
+            "hide": self.hide.text().replace(",", " ").split() or None,
+            "background": self.background.currentText().strip() or "white",
             "show_cell": self.cell.isChecked(),
+            "cell_color": self.cell_color.currentText().strip() or "grey",
+            "polyhedra": self.polyhedra.isChecked(),
+            "polyhedra_centers": self.centers.text().replace(",", " ").split() or None,
+            "polyhedra_vertices": self.vertices.text().replace(",", " ").split() or None,
+            "polyhedra_cutoff": self.cutoff.value(),
+            "polyhedra_opacity": self.opacity.value(),
+            "polyhedra_color": None if poly_color in ("", "element") else poly_color,
+            "polyhedra_edges": self.edges.isChecked(),
+            "polyhedra_color_by": self.poly_paint.currentData(),
+            "animate": self.animate.isChecked(),
+            "max_frames": self.max_frames.value(),
+            "frame_interval": self.interval.value(),
             "side_plot": _SIDE_PLOTS[self.side_plot.currentText()],
-            "side_quantity": self.side_quantity.currentText().strip() or None,
+            "side_quantity": (self.side_descriptor.currentData()
+                              if self.side_plot.currentText() == "framework descriptor"
+                              else self.side_quantity.currentText().strip() or None),
         }
+
+
+def _form() -> QFormLayout:
+    form = QFormLayout()
+    form.setContentsMargins(4, 4, 4, 4)
+    return form
+
+
+def _columns(left, right) -> QWidget:
+    """Two forms side by side, as one tab."""
+    page = QWidget()
+    layout = QHBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addLayout(left, 3)
+    layout.addLayout(right, 2)
+    return page
+
+
+def _spin(low, high, value, step, tip) -> QDoubleSpinBox:
+    box = QDoubleSpinBox()
+    box.setRange(low, high)
+    box.setSingleStep(step)
+    box.setDecimals(2)
+    box.setValue(value)
+    box.setMaximumWidth(90)
+    box.setToolTip(tip)
+    return box
+
+
+def _framework_elements(dataset) -> tuple[list[str], list[str]]:
+    """The framework metals and the halides a run holds, for the hints."""
+    if dataset is None:
+        return [], []
+    structure = dataset.data[0] if _is_run(dataset) else dataset.data
+    present = {s for s in (getattr(structure, "species", None) or [])
+               if isinstance(s, str)}
+    return ([m for m in METALS if m in present],
+            [h for h in HALIDES if h in present])
 
 
 # the panel's menu label -> what draw_molecule builds its per-frame series from
@@ -547,69 +798,8 @@ _SIDE_PLOTS = {
     "average volume": "volume",
     "thermodynamic quantity": "thermodynamics",
     "equilibration": "equilibration",
+    "framework descriptor": "framework",
 }
-
-
-def draw_molecule(figure, runs, values) -> Outcome:
-    """
-    The page showing this structure in 3D, drawn by the library's plotters.
-
-    A charge goes through `plot_charges`, so that it is named and given its
-    unit in the legend the way it is from a script; anything else is the same
-    viewer told which quantity to paint the atoms with.
-    """
-    dataset = runs.get("structure") or runs.get("trajectory")
-    values = dict(values)
-    quantity = values.pop("color_by")
-    protons = values.pop("protons", None)
-    side_kind = values.pop("side_plot", None)         # the choice, not the image
-    side_quantity = values.pop("side_quantity", None)
-
-    # a trajectory animates; molecule_html ignores this for a single structure
-    values["animate"] = True
-    if side_kind is not None and _is_run(dataset):
-        import numpy as np
-
-        y, label = _side_series(side_kind, runs, dataset, side_quantity)
-        # one marker per frame: hold the last value if the series is shorter than
-        # the run (e.g. a thermodynamics file with fewer rows), trim if longer
-        n = len(dataset.data)
-        y = np.asarray(y, dtype=float).ravel()
-        if y.size == 0:
-            raise ValueError(f"the {side_kind} side plot has no values to draw")
-        y = y[:n] if y.size >= n else np.concatenate(
-            [y, np.full(n - y.size, y[-1])]
-        )
-        image, markers = render_side_plot(y, label)
-        values["side_plot"] = image
-        values["side_markers"] = markers
-
-    if is_charge(quantity):
-        return Outcome(html=plot_charges(dataset.data, charge=quantity,
-                                         protons=protons, show=False, **values))
-    return Outcome(html=view_molecule(dataset.data, quantity, show=False,
-                                      label=LABELS.get(quantity, quantity),
-                                      **values))
-
-
-def _side_series(kind, runs, dataset, quantity):
-    """The per-frame quantity the side plot follows, and how it is labelled."""
-    import numpy as np
-
-    if kind == "volume":
-        from ..analysers.volume import frame_volumes
-        return np.asarray(frame_volumes(dataset.data), dtype=float), "volume (Å³)"
-
-    thermo = runs.get("thermodynamics")
-    if thermo is None:
-        raise ValueError(
-            f"load a thermodynamics run in the second slot to plot {kind}"
-        )
-    values = np.asarray(thermo.data.get(quantity), dtype=float)
-    if kind == "equilibration":
-        running = np.cumsum(values) / np.arange(1, len(values) + 1)
-        return running, f"⟨{quantity}⟩ running mean"
-    return values, quantity
 
 
 def _per_atom_quantities(dataset) -> list[str]:
@@ -621,11 +811,6 @@ def _per_atom_quantities(dataset) -> list[str]:
     return sorted(name for name, values in arrays.items()
                   if getattr(values, "dtype", None) is not None
                   and values.dtype.kind in "fiub")
-
-
-def _is_run(dataset) -> bool:
-    """Whether this dataset is a trajectory, so one of its frames is drawn."""
-    return dataset is not None and hasattr(dataset.data, "frames")
 
 
 def _refill(combo: QComboBox, names: list[str], default: str) -> None:
@@ -815,24 +1000,6 @@ class OrbitalLevelsPlotting(Options):
     def values(self) -> dict:
         return {"window": self.window.value() or None,
                 "both": self.both.isChecked()}
-
-
-def draw_orbital(figure, runs, values) -> Outcome:
-    values = dict(values)
-    dataset = runs["atomic_orbitals"]
-    return Outcome(html=plot_orbital(dataset.data, mo=values.pop("mo"),
-                                     show=False, **values))
-
-
-def draw_levels(figure, runs, values) -> Outcome:
-    plot_levels(
-        runs["atomic_orbitals"].data,
-        mo=values["mo"],
-        spin=None if values["both"] else values["spin"],
-        window=values["window"],
-        figure=figure,
-    )
-    return Outcome()
 
 
 # --- band structure and density of states ----------------------------------
@@ -1070,34 +1237,6 @@ class BandsPlotting(EnergyPlotting):
         return {**super().values(), "color_by": self.color_by.currentData()}
 
 
-def draw_bands(figure, runs, values) -> Outcome:
-    build_bandstructure_figure(
-        runs["electronic"].data,
-        figure=figure,
-        title=values["title"],
-        elim=values["elim"],
-        shift_efermi=values["shift_efermi"],
-        color_by=values.get("color_by"),
-    )
-    return Outcome()
-
-
-def draw_dos(figure, runs, values) -> Outcome:
-    build_dos_figure(
-        runs["electronic"].data,
-        figure=figure,
-        title=values["title"],
-        elim=values["elim"],
-        shift_efermi=values["shift_efermi"],
-        projection=values["projection"],
-        smear=values["smear"],
-        smear_width=values["smear_width"],
-        shifts=values["shifts"],
-        names=values["names"],
-    )
-    return Outcome()
-
-
 def _hs_points(bs):
     """The selectable high-symmetry points as (k_distance, label) pairs.
 
@@ -1234,46 +1373,6 @@ class RashbaProcessing(Options):
         self.hs.setCurrentIndex(idx)
 
 
-def draw_rashba(figure, runs, values) -> Outcome:
-    import numpy as np
-
-    es = runs["electronic"].data
-    build_bandstructure_figure(
-        es, figure=figure, title=values["title"], elim=values["elim"],
-        shift_efermi=values["shift_efermi"], pickable=True,
-    )
-    if not values.get("rashba_compute"):
-        return Outcome()
-
-    bs = es.band_structure
-    if bs is None:
-        raise ValueError("this run has no band structure to fit.")
-    if values["hs_pos"] is None or values["toward_pos"] is None:
-        raise ValueError("choose a high-symmetry point and a direction to fit toward.")
-
-    kdist = np.asarray(bs.k_distances)
-    hs_kindex = int(np.argmin(np.abs(kdist - values["hs_pos"])))
-    toward_kindex = int(np.argmin(np.abs(kdist - values["toward_pos"])))
-    if toward_kindex == hs_kindex:
-        raise ValueError("the direction point must differ from the high-symmetry point.")
-
-    lower, upper = values["band_lower"], values["band_upper"]
-    band_indices = (lower,) if lower == upper else (lower, upper)
-    fit = rashba_split(bs, band_indices, hs_kindex, toward_kindex, window=values["window"])
-
-    shift = (es.fermi_level or 0.0) if values["shift_efermi"] else 0.0
-    axes = figure.get_axes()
-    if axes:
-        overlay_rashba_fit(axes[0], bs, fit, energy_shift=shift)
-
-    summary = fit.summary()
-    if fit.rashba is None:
-        summary += ("\n(no branch dips within this window - check the bands and "
-                    "direction, or widen the window; an avoided crossing will "
-                    "not fit a Rashba parabola.)")
-    return Outcome(summary=summary)
-
-
 class SpinTextureProcessing(Options):
     """
     A constant-energy spin-texture cut: which band(s), at what energy, how thick.
@@ -1379,28 +1478,6 @@ class SpinTextureProcessing(Options):
         }
 
 
-def draw_spin_texture(figure, runs, values) -> Outcome:
-    es = runs["electronic"].data
-    bs = es.band_structure
-    if bs is None or getattr(bs, "spin_projections", None) is None:
-        raise ValueError(
-            "this run has no spin projections - a spin texture needs a "
-            "noncollinear (SOC) VASP run with a PROCAR (LSORBIT=.TRUE., LORBIT=11)."
-        )
-
-    recip = getattr(es.structure, "reciprocal_lattice", None)
-    band = None if values["st_all_bands"] else values["st_band"]
-    sl = spin_texture(bs, band_index=band, energy=values["st_energy"],
-                      width=values["st_width"], recip_lattice=recip)
-    build_spin_texture_figure(
-        sl, arrows=values["st_arrows"], figure=figure,
-        title=f"Spin texture   E−E_F = {values['st_energy']:+.3f} eV",
-    )
-    where = "all bands" if band is None else f"band {band}"
-    return Outcome(
-        summary=f"{sl.n_points} k-points on the "
-                f"E−E_F={values['st_energy']:+.3f} eV shell ({where})"
-    )
 # --- band alignment --------------------------------------------------------
 
 # how each side's electrostatic reference can be taken, and what its "where"
@@ -1693,39 +1770,6 @@ class AlignmentPlotting(Options):
         }
 
 
-def draw_alignment(figure, runs, values) -> Outcome:
-    """
-    Line the two potentials up, or - with only one chosen - draw that one and
-    say what it was reduced to.
-
-    The numbers go to the panel's summary rather than onto the picture: there
-    are a dozen of them, and the picture is the check that they mean anything.
-    """
-    made = {}
-    for which in ("slab", "bulk"):
-        dataset = runs.get(which)
-        if dataset is not None:
-            made[which] = reference(dataset.data, name=dataset.name,
-                                    **values["sides"][which],
-                                    **values["levels"].get(which, {}))
-
-    if "bulk" not in made:
-        build_potential_figure(
-            made["slab"], figure=figure, title=values["title"],
-            show_planes=values["show_planes"],
-            macroscopic=values["macroscopic"],
-        )
-        return Outcome(summary=made["slab"].describe())
-
-    lineup = align(made["bulk"], made["slab"])
-    build_alignment_figure(
-        lineup, figure=figure, title=values["title"], panels=values["panels"],
-        shift=values["shift"], origin=values["origin"],
-        show_planes=values["show_planes"], macroscopic=values["macroscopic"],
-    )
-    return Outcome(summary=lineup.describe())
-
-
 # --- the workflows ---------------------------------------------------------
 
 
@@ -1753,16 +1797,6 @@ class EquilibrationRange(Options):
         chosen = self.quantities.values()
         return dict(self.range.values(),
                     quantities=chosen["quantity"], x=chosen["x"])
-
-
-def run_equilibration(figure, runs, values) -> Outcome:
-    result = check_equilibration(
-        data=runs["thermodynamics"].data,
-        quantities=values["quantities"], x=values["x"],
-        cut=values["cut"], end=values["end"],
-    )
-    result.draw(figure=figure, title=values["title"], bins=values["bins"])
-    return Outcome(summary=result.summary)
 
 
 class SnapshotRange(Options):
@@ -1871,17 +1905,378 @@ def _has_volume(trajectory, thermo) -> bool:
     return trajectory.has("cell")
 
 
-def run_snapshots(figure, runs, values) -> Outcome:
-    thermo = runs.get("thermodynamics")
-    result = average_volume_snapshots(
-        trajectory=runs["trajectory"].data,
-        thermodynamics=thermo.data if thermo is not None else None,
-        quantity=values["quantity"], x=values["x"],
-        n=values["n"], cut=values["cut"], end=values["end"],
-        spacing=values["spacing"],
-    )
-    result.draw(figure=figure, title=values["title"], bins=values["bins"])
-    return Outcome(summary=result.summary, save=result.save)
+# --- the octahedra of a framework --------------------------------------------
+
+
+# the quantities the framework analysis offers: (key, what the list shows)
+FRAMEWORK_CHOICES = [("tilt", "tilt about a, b, c")] + [
+    (name, f"{label} ({name.replace('_', ' ')})")
+    for name, (label, _) in {**OCTAHEDRA, **FRAME_OCTAHEDRA}.items()
+]
+
+
+class FrameworkProcessing(Options):
+    """Which polyhedra, from how many frames, and averaged over what."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.centers = QLineEdit()
+        self.centers.setPlaceholderText("(metals)")
+        self.centers.setToolTip("elements at the centre, e.g. 'Pb Sn'")
+        self.vertices = QLineEdit()
+        self.vertices.setPlaceholderText("(halides)")
+        self.vertices.setToolTip("elements at the corners, e.g. 'I Br'")
+        self.cutoff = _spin(1.0, 8.0, DEFAULT_CUTOFF, 0.1,
+                            "largest centre-corner distance, Å")
+        self.every = QSpinBox()
+        self.every.setRange(1, 100_000)
+        self.every.setToolTip("work out one frame in this many: a long run is "
+                              "described as well by a tenth of it, ten times "
+                              "faster")
+        self.range = RangeRow()
+        self.range.setToolTip("for the equilibration check: the stretch the "
+                              "mean and the verdict are taken over")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for label, widget in (("centres", self.centers), ("corners", self.vertices),
+                              ("cutoff", self.cutoff), ("every", self.every)):
+            layout.addWidget(QLabel(label))
+            layout.addWidget(widget, 1 if isinstance(widget, QLineEdit) else 0)
+        layout.addWidget(QLabel("check over"))
+        layout.addWidget(self.range)
+
+    def refresh(self, dataset) -> None:
+        metals, halides = _framework_elements(dataset)
+        self.centers.setPlaceholderText(f"(auto: {' '.join(metals)})" if metals
+                                        else "(metals: none here)")
+        self.vertices.setPlaceholderText(f"(auto: {' '.join(halides)})" if halides
+                                         else "(halides: none here)")
+        frames = len(dataset.data) if _is_run(dataset) else 1
+        self.every.setEnabled(frames > 1)
+
+    def values(self) -> dict:
+        return dict(
+            self.range.values(),
+            centers=self.centers.text().replace(",", " ").split() or None,
+            vertices=self.vertices.text().replace(",", " ").split() or None,
+            cutoff=self.cutoff.value(), every=self.every.value(),
+        )
+
+
+class FrameworkPlotting(Options):
+    """What to show of the octahedra, and how."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.quantities = QListWidget()
+        self.quantities.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.quantities.setMaximumHeight(76)
+        self.quantities.setMinimumWidth(170)
+        self.quantities.setToolTip("one panel each; ctrl-click for several")
+        for key, text in FRAMEWORK_CHOICES:
+            item = QListWidgetItem(text)
+            item.setData(Qt.UserRole, key)
+            self.quantities.addItem(item)
+            item.setSelected(key in ("angle_variance", "tilt"))
+
+        self.kind = QComboBox()
+        self.kind.addItems(["series", "distribution", "equilibration"])
+        self.kind.setToolTip(
+            "series: along the run, the mean over the octahedra and the band "
+            "of the middle two thirds; distribution: how the octahedra "
+            "spread; equilibration: the equilibration check, on these")
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(the framework is described)")
+        self.bins = QSpinBox()
+        self.bins.setRange(5, 500)
+        self.bins.setValue(40)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.quantities, 3)
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("show", self.kind)
+        form.addRow("title", self.title)
+        form.addRow("bins", self.bins)
+        layout.addLayout(form, 2)
+
+    def values(self) -> dict:
+        chosen = [item.data(Qt.UserRole) for item in self.quantities.selectedItems()]
+        if not chosen:
+            raise ValueError("choose at least one quantity of the octahedra")
+        return {"quantities": chosen, "kind": self.kind.currentText(),
+                "title": self.title.text().strip() or None,
+                "bins": self.bins.value()}
+
+
+# --- how the atoms move -------------------------------------------------------
+
+
+class DynamicsProcessing(Options):
+    """From which frames, how far apart in time, and up to what lag."""
+
+    def __init__(self, lag: bool = True, parent=None):
+        super().__init__(parent)
+        self.every = QSpinBox()
+        self.every.setRange(1, 100_000)
+        self.every.setToolTip("use one frame in this many")
+        self.timestep = QLineEdit()
+        self.timestep.setPlaceholderText("(from the frames)")
+        self.timestep.setMaximumWidth(120)
+        self.timestep.setToolTip(
+            "fs between two frames as read; empty takes the time the frames "
+            "carry, and counts frames when they carry none")
+        self.max_lag = _spin(0.05, 1.0, 0.5, 0.05,
+                             "longest lag, as a fraction of the run: past half "
+                             "there are few origins left to average over")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("every"))
+        layout.addWidget(self.every)
+        layout.addWidget(QLabel("frame time (fs)"))
+        layout.addWidget(self.timestep)
+        if lag:
+            layout.addWidget(QLabel("longest lag"))
+            layout.addWidget(self.max_lag)
+        layout.addStretch(1)
+
+    def values(self) -> dict:
+        return {"every": self.every.value(),
+                "timestep": _number(self.timestep.text(), "the frame time"),
+                "max_lag": self.max_lag.value()}
+
+
+class RdfProcessing(DynamicsProcessing):
+    def __init__(self, parent=None):
+        super().__init__(lag=False, parent=parent)
+
+
+class MsdPlotting(Options):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.select = QLineEdit()
+        self.select.setPlaceholderText("all  (or: I Pb, one curve each)")
+        self.select.setToolTip("elements to follow, one curve each; 'all' is "
+                               "every atom together")
+        self.fit_from = _spin(0.0, 1.0, 0.1, 0.05, "where the linear fit for "
+                              "D starts, as a fraction of the run")
+        self.fit_to = _spin(0.0, 1.0, 0.5, 0.05, "where it ends")
+        self.drift = QCheckBox("remove drift")
+        self.drift.setChecked(True)
+        self.drift.setToolTip("take out the motion of the whole system")
+        self.log = QCheckBox("log-log")
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(title)")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (QLabel("follow"), self.select, QLabel("fit"), self.fit_from,
+                       QLabel("to"), self.fit_to, self.drift, self.log, self.title):
+            layout.addWidget(widget, 1 if widget in (self.select, self.title) else 0)
+
+    def values(self) -> dict:
+        if self.fit_to.value() <= self.fit_from.value():
+            raise ValueError("the fit has to end after it starts")
+        return {"select": self.select.text().strip() or "all",
+                "fit": (self.fit_from.value(), self.fit_to.value()),
+                "remove_drift": self.drift.isChecked(), "log": self.log.isChecked(),
+                "title": self.title.text().strip() or None}
+
+
+class RdfPlotting(Options):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pairs = QLineEdit("Pb-I")
+        self.pairs.setToolTip("element pairs, comma-separated: Pb-I, I-I, N-I")
+        self.r_max = QLineEdit()
+        self.r_max.setPlaceholderText("(half the box)")
+        self.r_max.setMaximumWidth(110)
+        self.bins = QSpinBox()
+        self.bins.setRange(10, 5000)
+        self.bins.setValue(200)
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(title)")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (QLabel("pairs"), self.pairs, QLabel("up to (Å)"), self.r_max,
+                       QLabel("bins"), self.bins, self.title):
+            layout.addWidget(widget, 1 if widget in (self.pairs, self.title) else 0)
+
+    def values(self) -> dict:
+        return {"pairs": self.pairs.text().strip() or "Pb-I",
+                "r_max": _number(self.r_max.text(), "the furthest distance"),
+                "bins": self.bins.value(),
+                "title": self.title.text().strip() or None}
+
+
+class OrientationPlotting(Options):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.axis = QComboBox()
+        self.axis.addItems(["auto", "normal", "long"])
+        self.axis.setToolTip("auto: C→N for MA, N→N for FA, the longest axis "
+                             "otherwise; normal: the normal to the molecule's "
+                             "plane (for FA, N–C–N); long: the longest axis")
+        self.bins = QSpinBox()
+        self.bins.setRange(8, 360)
+        self.bins.setValue(36)
+        self.bins.setToolTip("bins in φ of the orientation map")
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(title)")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (QLabel("axis"), self.axis, QLabel("map bins"), self.bins,
+                       self.title):
+            layout.addWidget(widget, 1 if widget is self.title else 0)
+
+    def values(self) -> dict:
+        return {"axis": self.axis.currentText(), "bins": self.bins.value(),
+                "title": self.title.text().strip() or None}
+
+
+# --- a series of runs ----------------------------------------------------------
+
+
+class SeriesProcessing(Options):
+    """
+    What was varied for each run, and what to reduce each one to.
+
+    The parameters are filled in from the runs' folders - the manifest the
+    Inputs tab writes, else the folder names - one line per run, and can be
+    typed over: 'npt-300: temperature=300'.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.table = QPlainTextEdit()
+        self.table.setMaximumHeight(84)
+        self.table.setPlaceholderText("run name: temperature=300, cutoff=400   "
+                                      "(one line per run, filled in from the "
+                                      "folders)")
+        self.table.setToolTip("what was varied for each run; filled in from the "
+                              "folders the runs were read from, and yours to "
+                              "change")
+        self.parameter = QComboBox()
+        self.parameter.setEditable(True)
+        self.parameter.setToolTip("the parameter on the x axis")
+        self.quantity = QComboBox()
+        self.quantity.setEditable(True)
+        self.quantity.addItems(["volume", "a", "b", "c", "temperature", "pressure",
+                                "potential", "energy", "angle_variance",
+                                "tilt_angle", "tilt_c", "bridge_angle"])
+        self.quantity.setToolTip("what each run is reduced to: anything a "
+                                 "thermodynamics holds, a cell parameter, or a "
+                                 "framework descriptor")
+        self.reduce = QComboBox()
+        self.reduce.addItems(["mean", "last"])
+        self.reduce.setToolTip("mean: the equilibrated mean, with its error; "
+                               "last: the final value (an optimisation, an SCF)")
+        self.range = RangeRow()
+        self._known: dict = {}
+
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("against", self.parameter)
+        form.addRow("value", self.quantity)
+        form.addRow("reduce", self.reduce)
+        form.addRow("over", self.range)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.table, 3)
+        layout.addLayout(form, 2)
+
+    def refresh_slots(self, datasets: list) -> None:
+        from ..workflows.series import parameters_of
+
+        runs = datasets[0] if datasets and isinstance(datasets[0], list) else []
+        typed = self._parsed(quiet=True)
+        lines, keys = [], []
+        for dataset in runs:
+            if dataset.name in typed:
+                params = typed[dataset.name]
+            else:
+                folder = Path(next(iter(dataset.files.values()))).parent \
+                    if dataset.files else Path(".")
+                params = parameters_of(folder)
+            lines.append(f"{dataset.name}: " + ", ".join(
+                f"{k}={v}" for k, v in params.items()))
+            keys += [k for k in params if k not in keys]
+        self.table.setPlainText("\n".join(lines))
+        current = self.parameter.currentText()
+        self.parameter.blockSignals(True)
+        self.parameter.clear()
+        self.parameter.addItems(keys)
+        if current in keys:
+            self.parameter.setCurrentText(current)
+        self.parameter.blockSignals(False)
+
+    def _parsed(self, quiet=False) -> dict:
+        found = {}
+        for number, line in enumerate(self.table.toPlainText().splitlines(), 1):
+            if not line.strip():
+                continue
+            name, sep, rest = line.rpartition(":")
+            if not sep or not name.strip():
+                if quiet:
+                    continue
+                raise ValueError(f"line {number} of the parameters is "
+                                 f"'name: key=value', not {line!r}")
+            params = {}
+            for pair in rest.split(","):
+                if not pair.strip():
+                    continue
+                key, eq, value = pair.partition("=")
+                if not eq:
+                    if quiet:
+                        continue
+                    raise ValueError(f"{pair.strip()!r} on line {number} is not "
+                                     f"key=value")
+                params[key.strip()] = _number_or_text(value.strip())
+            found[name.strip()] = params
+        return found
+
+    def values(self) -> dict:
+        return dict(self.range.values(), parameters=self._parsed(),
+                    parameter=self.parameter.currentText().strip() or None,
+                    quantity=self.quantity.currentText().strip() or "volume",
+                    reduce=self.reduce.currentText())
+
+
+class SeriesPlotting(Options):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mode = QComboBox()
+        self.mode.addItems(["trend", "convergence"])
+        self.mode.setToolTip("trend: a change of slope is flagged (a "
+                             "transition); convergence: where the values settle "
+                             "to within the tolerance of the last")
+        self.tolerance = QLineEdit()
+        self.tolerance.setPlaceholderText("(for convergence, e.g. 0.001)")
+        self.every = QSpinBox()
+        self.every.setRange(1, 100_000)
+        self.every.setToolTip("of a trajectory, use one frame in this many")
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(title)")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (QLabel("mode"), self.mode, QLabel("tolerance"),
+                       self.tolerance, QLabel("every"), self.every, self.title):
+            layout.addWidget(widget, 1 if widget in (self.title, self.tolerance) else 0)
+
+    def values(self) -> dict:
+        return {"mode": self.mode.currentText(),
+                "tolerance": _number(self.tolerance.text(), "the tolerance"),
+                "every": self.every.value(),
+                "title": self.title.text().strip() or None}
+
+
+def _number_or_text(text: str):
+    try:
+        number = float(text)
+    except ValueError:
+        return text
+    return int(number) if number.is_integer() and "." not in text else number
 
 
 ANALYSES = [
@@ -1902,13 +2297,54 @@ ANALYSES = [
     ),
     Analysis(
         key="molecule3d",
-        label="Structure in 3D (charges)",
+        label="Structure in 3D (charges, framework)",
         structures=(("structure", "trajectory"), "thermodynamics"),
         optional=("thermodynamics",),
         processing=FrameChoice,
         plotting=Molecule3DPlotting,
         run=draw_molecule,
         canvas="page",
+    ),
+    Analysis(
+        key="framework",
+        label="Framework descriptors (octahedra)",
+        structures=(("structure", "trajectory"),),
+        processing=FrameworkProcessing,
+        plotting=FrameworkPlotting,
+        run=draw_framework,
+    ),
+    Analysis(
+        key="msd",
+        label="Diffusion (MSD)",
+        structures=("trajectory",),
+        processing=DynamicsProcessing,
+        plotting=MsdPlotting,
+        run=draw_msd,
+    ),
+    Analysis(
+        key="rdf",
+        label="Radial distribution g(r)",
+        structures=(("trajectory", "structure"),),
+        processing=RdfProcessing,
+        plotting=RdfPlotting,
+        run=draw_rdf,
+    ),
+    Analysis(
+        key="orientation",
+        label="Cation orientation",
+        structures=("trajectory",),
+        processing=DynamicsProcessing,
+        plotting=OrientationPlotting,
+        run=draw_orientation,
+    ),
+    Analysis(
+        key="series",
+        label="Series of runs (trend, convergence)",
+        structures=(Many(("thermodynamics", "trajectory", "structure")),),
+        names=("series",),
+        processing=SeriesProcessing,
+        plotting=SeriesPlotting,
+        run=draw_series,
     ),
     Analysis(
         key="snapshots",

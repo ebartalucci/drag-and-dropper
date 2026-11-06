@@ -22,6 +22,8 @@ when one plot wants more room than the other.
 """
 from __future__ import annotations
 
+import copy
+import shutil
 from pathlib import Path
 
 from matplotlib.figure import Figure
@@ -38,11 +40,17 @@ except ImportError:  # older matplotlib
     )
 
 from PyQt5.QtCore import QDir, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFileSystemModel,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -52,6 +60,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QShortcut,
     QSizePolicy,
     QSpinBox,
     QSplitter,
@@ -63,15 +72,20 @@ from PyQt5.QtWidgets import (
     QWidgetAction,
 )
 
+from ..figures import make as make_figure
+from ..plotters.movie import can_write_mp4, write_movie
+from ..plotters.style import PRESETS, preset_size
+from ..reproduce import SCRIPT, Source, write_bundle
 from ..writers import save as save_run
 from ..writers.saved import SUFFIX
 from . import web
-from .analyses import ANALYSES, NoOptions, takes
+from .analyses import ANALYSES, Many, NoOptions, takes
 from .load_dialog import LoadRunDialog
 from .session import Session
 from .widgets import FolderChooser
 
 MAX_PANELS = 4
+LARGE_DATA = 500e6       # bytes of data past which copying it in is asked about
 FORMATS = {
     "PNG (*.png)": ".png",
     "PDF (*.pdf)": ".pdf",
@@ -556,10 +570,17 @@ class SourceRow(QWidget):
         self.session = session
         self.analysis = analysis
         self.combos: list[QComboBox] = []
+        self.empty: list[QLabel] = []      # beside a menu with nothing in it
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.lists: dict[int, QListWidget] = {}     # the slots taking several
         for index, slot in enumerate(analysis.structures):
+            if isinstance(slot, Many):
+                layout.addWidget(self._many(index, slot), 1)
+                self.combos.append(None)
+                self.empty.append(QLabel())
+                continue
             combo = QComboBox()
             combo.setToolTip(f"the {analysis.name_of(index)} to work on")
             # a run is named after its files, which are long: the menu must
@@ -570,16 +591,108 @@ class SourceRow(QWidget):
             # analysis working on three runs would otherwise make its panel so
             # wide that the bar between two panels has nowhere to be dragged
             combo.setMinimumWidth(60)
+            # an empty menu says what would go in it, rather than nothing
+            combo.setPlaceholderText(
+                f"no {analysis.name_of(index)} yet: read one on the left"
+            )
+            label = analysis.name_of(index)
+            optional = label in analysis.optional
             if len(analysis.structures) > 1:
-                label = analysis.name_of(index)
-                optional = label in analysis.optional
                 caption = QLabel(label + (" (opt.)" if optional else ""))
-                caption.setStyleSheet("color:#555")
-                if optional:
-                    caption.setToolTip("this analysis can do without it")
-                layout.addWidget(caption)
+            else:
+                caption = QLabel("run")
+                caption.setToolTip(f"the {label} to work on")
+            caption.setStyleSheet("color:#555")
+            if optional:
+                caption.setToolTip("this analysis can do without it")
+            layout.addWidget(caption)
             layout.addWidget(combo, 1)
+            # Qt 5 draws no placeholder in a menu that cannot be typed in,
+            # so the empty one is said beside it
+            empty = QLabel("none yet: read one on the left")
+            empty.setStyleSheet("color:#b07d18")
+            empty.hide()
+            layout.addWidget(empty)
+            self.empty.append(empty)
             self.combos.append(combo)
+
+    def _many(self, index: int, slot) -> QWidget:
+        """A slot of several runs: a list to tick, and a way to read a series."""
+        runs = QListWidget()
+        runs.setMaximumHeight(96)
+        runs.setToolTip(f"tick the {self.analysis.name_of(index)} runs to put "
+                        "side by side")
+        self.lists[index] = runs
+
+        below = QPushButton("Read the runs below")
+        below.setToolTip("read every run in the folders under the one in use "
+                         "(a series the Inputs tab wrote, one folder each), "
+                         "and tick them")
+        below.clicked.connect(lambda: self._read_below(index, slot))
+        every = QPushButton("All")
+        every.clicked.connect(lambda: self._tick(index, True))
+        none = QPushButton("None")
+        none.clicked.connect(lambda: self._tick(index, False))
+
+        buttons = QVBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        for button in (below, every, none):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        box = QWidget()
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        caption = QLabel(self.analysis.name_of(index))
+        caption.setStyleSheet("color:#555")
+        row.addWidget(caption)
+        row.addWidget(runs, 1)
+        row.addLayout(buttons)
+        return box
+
+    def _read_below(self, index: int, slot) -> None:
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            read = self.session.read_below(takes(slot))
+        finally:
+            QApplication.restoreOverrideCursor()
+        names = {dataset.name for dataset in read}
+        self.refresh()
+        runs = self.lists[index]
+        for row in range(runs.count()):
+            item = runs.item(row)
+            if item.data(Qt.UserRole)[1] in names:
+                item.setCheckState(Qt.Checked)
+        self.session.message.emit(f"read {len(read)} run(s) below "
+                                  f"{self.session.project_dir.name}")
+
+    def _tick(self, index: int, on: bool) -> None:
+        runs = self.lists[index]
+        for row in range(runs.count()):
+            runs.item(row).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def _refresh_many(self, index: int, slot) -> None:
+        """Offer the loaded runs of these kinds, keeping what is ticked."""
+        runs = self.lists[index]
+        ticked = {runs.item(row).data(Qt.UserRole)
+                  for row in range(runs.count())
+                  if runs.item(row).checkState() == Qt.Checked}
+        runs.blockSignals(True)
+        runs.clear()
+        for dataset in self.session.of_structure(takes(slot)):
+            item = QListWidgetItem(dataset.name)
+            key = ("dataset", dataset.name)
+            item.setData(Qt.UserRole, key)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if key in ticked else Qt.Unchecked)
+            runs.addItem(item)
+        runs.blockSignals(False)
+
+    def _ticked(self, index: int) -> list:
+        runs = self.lists[index]
+        return [self.session.datasets[runs.item(row).data(Qt.UserRole)[1]]
+                for row in range(runs.count())
+                if runs.item(row).checkState() == Qt.Checked
+                and runs.item(row).data(Qt.UserRole)[1] in self.session.datasets]
 
     def refresh(self) -> None:
         """Offer the runs of the right kind, keeping what is chosen."""
@@ -587,6 +700,9 @@ class SourceRow(QWidget):
         for index, (slot, combo) in enumerate(
             zip(self.analysis.structures, self.combos)
         ):
+            if combo is None:
+                self._refresh_many(index, slot)
+                continue
             wanted = self._still_wanted(combo.currentData())
             optional = self.analysis.name_of(index) in self.analysis.optional
 
@@ -604,6 +720,7 @@ class SourceRow(QWidget):
             found = _entry(combo, wanted)
             combo.setCurrentIndex(found if found >= 0 else 0)
             combo.blockSignals(False)
+            self.empty[index].setVisible(combo.count() == 0)
 
     def _still_wanted(self, chosen):
         """
@@ -623,7 +740,7 @@ class SourceRow(QWidget):
 
     def loaded(self, which: int = 0):
         """The run chosen in one menu, but only if it has been read."""
-        if which >= len(self.combos):
+        if which >= len(self.combos) or self.combos[which] is None:
             return None
         chosen = self.combos[which].currentData()
         if not chosen or chosen[0] != "dataset":
@@ -631,8 +748,12 @@ class SourceRow(QWidget):
         return self.session.datasets.get(chosen[1])
 
     def all_loaded(self) -> list:
-        """The run chosen in every menu, each of them only if it has been read."""
-        return [self.loaded(which) for which in range(len(self.combos))]
+        """
+        The run chosen in every menu, each of them only if it has been read;
+        for a slot of several, the list of those ticked.
+        """
+        return [self._ticked(which) if which in self.lists else self.loaded(which)
+                for which in range(len(self.combos))]
 
     def runs(self) -> dict:
         """
@@ -646,6 +767,13 @@ class SourceRow(QWidget):
         found = {}
         for index, combo in enumerate(self.combos):
             name = self.analysis.name_of(index)
+            if combo is None:                   # several runs: name/00, name/01
+                ticked = self._ticked(index)
+                if len(ticked) < 2 and name not in self.analysis.optional:
+                    raise LookupError(f"tick two {name} runs at least")
+                for k, dataset in enumerate(ticked):
+                    found[f"{name}/{k:02d}"] = dataset
+                continue
             chosen = combo.currentData()
             if not chosen:
                 if name not in self.analysis.optional:
@@ -658,6 +786,59 @@ class SourceRow(QWidget):
             if dataset is not None:
                 found[self.analysis.slot_key(index, dataset.structure)] = dataset
         return found
+
+
+class MovieDialog(QDialog):
+    """How fast, from how many frames, and with the side plot or without."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Movie of the run")
+        self.fps = QSpinBox()
+        self.fps.setRange(1, 60)
+        self.fps.setValue(12)
+        self.every = QSpinBox()
+        self.every.setRange(1, 1000)
+        self.every.setToolTip("film one frame of the view in this many")
+        self.side = QCheckBox("with the side plot beside it")
+        self.side.setChecked(True)
+        form = QFormLayout(self)
+        form.addRow("frames per second", self.fps)
+        form.addRow("every", self.every)
+        form.addRow(self.side)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def values(self):
+        return self.fps.value(), self.every.value(), self.side.isChecked()
+
+
+def _size_of(path: Path) -> int:
+    """Bytes in a file, or in everything under a folder."""
+    try:
+        if path.is_dir():
+            return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _fit_to_current(stack: QStackedWidget) -> None:
+    """
+    Have a stack take the size of the page it shows, not of its largest.
+
+    A QStackedWidget asks for room for the largest of its pages, so one
+    analysis with a tall row of controls made every analysis's row as tall;
+    a page whose size is Ignored is left out of what the stack asks for.
+    """
+    for index in range(stack.count()):
+        page = stack.widget(index)
+        policy = (QSizePolicy.Preferred if page is stack.currentWidget()
+                  else QSizePolicy.Ignored)
+        page.setSizePolicy(policy, policy)
+    stack.updateGeometry()
 
 
 def _entry(combo, wanted) -> int:
@@ -686,6 +867,9 @@ class AnalysisPanel(QGroupBox):
         self.session = session
         self.index = index
         self.outcome = None
+        # what the last run was - the analysis, its runs, its settings - so
+        # that a figure can be saved with the code that makes it again
+        self.recipe = None
 
         self.kind = QComboBox()
         # it may be squeezed when four panels share the window, but never to
@@ -719,8 +903,13 @@ class AnalysisPanel(QGroupBox):
                 if hasattr(widget, "changed"):
                     widget.changed.connect(self._live_rerun)
 
+        for stack in (self.sources, self.processing, self.plotting):
+            stack.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+
         self.figure = Figure(figsize=(5, 3.5))
         self._fit_plot()
+        self._hint = None
+        self._show_hint()
         self.canvas = FigureCanvas(self.figure)
         self.canvas.setMinimumHeight(120)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -760,6 +949,11 @@ class AnalysisPanel(QGroupBox):
         session.datasets_changed.connect(self.refresh_sources)
         self._on_kind_changed(self.kind.currentIndex())
 
+        # Ctrl+R (or Ctrl+Return) runs the panel the cursor is in
+        for keys in ("Ctrl+R", "Ctrl+Return"):
+            QShortcut(QKeySequence(keys), self, self.run,
+                      context=Qt.WidgetWithChildrenShortcut)
+
     # ------------------------------------------------------------------ ui
 
     def _top_row(self) -> QHBoxLayout:
@@ -773,7 +967,8 @@ class AnalysisPanel(QGroupBox):
         self.fold.toggled.connect(self._show_options)
 
         run = QPushButton("Run")
-        run.setToolTip("do this analysis on the run chosen")
+        run.setObjectName("primary")
+        run.setToolTip("do this analysis on the run chosen (Ctrl+R)")
         run.clicked.connect(self.run)
         clear = QPushButton("Clear")
         clear.clicked.connect(self.clear)
@@ -812,17 +1007,43 @@ class AnalysisPanel(QGroupBox):
         self.dpi.setMaximumWidth(80)
         self.dpi.setToolTip("resolution of the saved file")
 
+        # a journal's column: the figure redrawn at its width, text to match
+        self.preset = QComboBox()
+        self.preset.addItem("as on screen", None)
+        for name in PRESETS:
+            self.preset.addItem(name, name)
+        self.preset.setToolTip(
+            "save the figure at the width of a journal column, text and lines "
+            "scaled to it; it is drawn again at that size from the last run")
+        self.aspect = QDoubleSpinBox()
+        self.aspect.setRange(0.2, 3.0)
+        self.aspect.setSingleStep(0.05)
+        self.aspect.setValue(0.75)
+        self.aspect.setToolTip("height over width, for a preset")
+
         resolution = QWidget()
         line = QHBoxLayout(resolution)
         line.setContentsMargins(24, 2, 8, 2)
         line.addWidget(QLabel("dpi"))
         line.addWidget(self.dpi)
+        line.addWidget(QLabel("size"))
+        line.addWidget(self.preset)
+        line.addWidget(QLabel("h/w"))
+        line.addWidget(self.aspect)
 
         menu = QMenu(self)
         self.save_picture = menu.addAction("Save the picture…", self.save)
         self.dpi_row = QWidgetAction(menu)
         self.dpi_row.setDefaultWidget(resolution)
         menu.addAction(self.dpi_row)
+        self.with_code = menu.addAction("… with the code to reproduce it")
+        self.with_code.setCheckable(True)
+        self.with_code.setToolTip(
+            "also write <name>_reproduce/ beside it: a script that redraws "
+            "this figure from the data, the data itself, and a copy of d2d - "
+            "what a referee needs to make it again with nothing but numpy and "
+            "matplotlib"
+        )
 
         self.browser = menu.addAction("Open in a browser…",
                                       self.open_in_browser)
@@ -830,6 +1051,11 @@ class AnalysisPanel(QGroupBox):
             "show this page in a browser, where it can be turned and zoomed "
             "in a window of its own"
         )
+
+        self.movie = menu.addAction("Save a movie of the run…", self._save_movie)
+        self.movie.setToolTip(
+            "the frames of the 3D view one after the other, as a .gif (or an "
+            ".mp4 where ffmpeg is installed), with the side plot beside it")
 
         menu.addSeparator()
         self.save_frames = menu.addAction("Save the structures…",
@@ -903,12 +1129,15 @@ class AnalysisPanel(QGroupBox):
         self.sources.setCurrentWidget(self._sources[analysis.key])
         self.processing.setCurrentWidget(self._processing[analysis.key])
         self.plotting.setCurrentWidget(self._plotting[analysis.key])
+        for stack in (self.sources, self.processing, self.plotting):
+            _fit_to_current(stack)
         self._show_options(self.fold.isChecked())
 
         page = analysis.canvas == "page"
         self.view.setCurrentWidget(self.page if page else self.canvas)
         self.toolbar.setVisible(not page)   # panning a figure, not a page
         self.browser.setVisible(page)
+        self.movie.setVisible(page)
         self.dpi_row.setVisible(not page)
         self.save_picture.setText(
             "Save the page…" if page else "Save the picture…"
@@ -1003,7 +1232,10 @@ class AnalysisPanel(QGroupBox):
             runs = self.source.runs()
             values = dict(self.processing.currentWidget().values())
             values.update(self.plotting.currentWidget().values())
+            self._hide_hint()
+            recipe = (analysis.key, runs, copy.deepcopy(values))
             self.outcome = analysis.run(self.figure, runs, values)
+            self.recipe = recipe
         except (KeyError, LookupError, OSError, TypeError, ValueError) as error:
             QMessageBox.critical(
                 self, "Could not do this",
@@ -1039,9 +1271,24 @@ class AnalysisPanel(QGroupBox):
             return
         self.session.message.emit(f"{self.title()}: {name}")
 
+    def _show_hint(self) -> None:
+        """A word on the empty figure: what to do to have something on it."""
+        self._hide_hint()
+        self._hint = self.figure.text(
+            0.5, 0.5, "choose a run above, then press Run  (Ctrl+R)",
+            ha="center", va="center", color="#8494a1", fontsize=11,
+        )
+
+    def _hide_hint(self) -> None:
+        if self._hint is not None and self._hint in self.figure.texts:
+            self._hint.remove()
+        self._hint = None
+
     def clear(self) -> None:
         """Let go of everything the last run left here."""
         self.figure.clear()
+        self._hint = None
+        self._show_hint()
         self._fit_plot()
         self.canvas.draw_idle()
         self.page.clear()
@@ -1049,6 +1296,7 @@ class AnalysisPanel(QGroupBox):
         self.summary.hide()
         # what was made is gone with it, so it is no longer on the menu
         self.outcome = None
+        self.recipe = None
         for action in (self.one_file, self.save_frames):
             action.setVisible(False)
 
@@ -1075,12 +1323,21 @@ class AnalysisPanel(QGroupBox):
         if path is None:
             return
 
+        preset = self.preset.currentData()
         try:
-            self.figure.savefig(path, dpi=self.dpi.value(), bbox_inches="tight")
-        except (OSError, ValueError) as error:
+            if preset is not None and self.recipe is not None:
+                key, runs, values = self.recipe
+                drawn, _ = make_figure(key, runs, values, preset=preset,
+                                       aspect=self.aspect.value())
+                # exactly the column: a tight box would grow past it
+                drawn.savefig(path, dpi=self.dpi.value())
+            else:
+                self.figure.savefig(path, dpi=self.dpi.value(), bbox_inches="tight")
+        except (OSError, ValueError, KeyError) as error:
             QMessageBox.critical(self, "Could not save this", str(error))
             return
         self.session.message.emit(f"saved → {path}")
+        self._save_code(path)
 
     def _save_page(self) -> None:
         """
@@ -1109,6 +1366,8 @@ class AnalysisPanel(QGroupBox):
                     "browser and use its own 'png' button, or save it as a "
                     "page.",
                 )
+                return
+            self._save_code(path)
             return                          # the page says when it is written
 
         try:
@@ -1117,6 +1376,144 @@ class AnalysisPanel(QGroupBox):
             QMessageBox.critical(self, "Could not save this", str(error))
             return
         self.session.message.emit(f"saved → {path}")
+        self._save_code(path)
+
+    def _save_movie(self) -> None:
+        """The run the 3D view plays, as a movie file."""
+        if self.page.html is None:
+            QMessageBox.information(self, "Nothing to film", "Run the analysis first.")
+            return
+        filters = "GIF animation (*.gif)" + (";;MP4 video (*.mp4)"
+                                             if can_write_mp4() else "")
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Save a movie", str(self.session.project_dir / "run.gif"), filters)
+        if not path:
+            return
+        path = Path(path)
+        if path.suffix.lower() not in (".gif", ".mp4"):
+            path = path.with_suffix(".mp4" if "mp4" in chosen else ".gif")
+        settings = MovieDialog(self)
+        if settings.exec_() != QDialog.Accepted:
+            return
+        fps, every, side = settings.values()
+
+        def ready(pngs, plot, markers):
+            QApplication.restoreOverrideCursor()
+            if not pngs:
+                QMessageBox.information(
+                    self, "Nothing to film",
+                    "Only a trajectory that plays can be made into a movie: "
+                    "tick 'play the run' and run it again.")
+                return
+            try:
+                write_movie(pngs, path, fps=fps, side=plot if side else None,
+                            markers=markers)
+            except (OSError, ValueError) as error:
+                QMessageBox.critical(self, "Could not write the movie", str(error))
+                return
+            self.session.message.emit(f"saved {len(pngs)} frames → {path}")
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        if not self.page.capture_frames(every, ready):
+            QApplication.restoreOverrideCursor()
+            QMessageBox.information(
+                self, "Nothing to film",
+                "The view is not drawn in the window here; a movie is made "
+                "from the view the window shows.")
+
+    def _save_code(self, path: Path) -> None:
+        """
+        Beside a figure just saved, the folder that makes it again.
+
+        Only when asked for on the Save menu. It is the last run that is
+        written - its runs and its settings, not the controls as they stand
+        now, which may have been changed since without pressing Run.
+        """
+        if not self.with_code.isChecked():
+            return
+        if self.recipe is None:
+            QMessageBox.information(
+                self, "No code to write", "Run the analysis first."
+            )
+            return
+        key, runs, values = self.recipe
+        folder = path.with_name(path.stem + "_reproduce")
+
+        if folder.exists() and any(folder.iterdir()):
+            if not (folder / SCRIPT).is_file():
+                QMessageBox.critical(
+                    self, "Could not write the code",
+                    f"{folder} is there already and is not one of these; "
+                    "save the figure under another name.",
+                )
+                return
+            answer = QMessageBox.question(
+                self, "Write the code again?",
+                f"{folder.name} is there already, from an earlier save. "
+                "Replace it?",
+            )
+            if answer != QMessageBox.Yes:
+                return
+            shutil.rmtree(folder)
+
+        sources = [Source(slot, dataset.name, dataset.software,
+                          dataset.structure, dict(dataset.files),
+                          dict(dataset.options))
+                   for slot, dataset in runs.items()]
+        copy_data = self._copy_the_data(sources)
+        if copy_data is None:
+            return
+
+        preset = (self.preset.currentData()
+                  if self.analysis.canvas != "page" else None)
+        if preset is not None:
+            size = preset_size(preset, self.aspect.value())
+        else:
+            size = tuple(self.figure.get_size_inches())
+        try:
+            write_bundle(
+                folder, key, sources, values, output=path.name,
+                size=size, dpi=self.dpi.value(), preset=preset,
+                label=f"{self.analysis.label}: "
+                      + ", ".join(source.name for source in sources),
+                copy_data=copy_data, figure_file=path,
+                page=self.analysis.canvas == "page",
+            )
+        except (OSError, KeyError, ValueError) as error:
+            QMessageBox.critical(self, "Could not write the code",
+                                 error.args[0] if error.args else str(error))
+            return
+        self.session.message.emit(
+            f"saved → {path}, and the code to make it again → {folder}"
+        )
+
+    def _copy_the_data(self, sources) -> bool | None:
+        """
+        Whether to copy the data in: yes, unless it is large and the answer
+        is no. None when the save of the code is called off.
+        """
+        size = sum(_size_of(Path(path)) for source in sources
+                   for path in source.files.values())
+        if size < LARGE_DATA:
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("Copy the data?")
+        box.setText(
+            f"The files this figure was drawn from come to {size / 1e9:.1f} GB."
+        )
+        box.setInformativeText(
+            "Copy them in, so the folder is all a referee needs, or have the "
+            "script read them from where they are now?"
+        )
+        copy_in = box.addButton("Copy them in", QMessageBox.AcceptRole)
+        point = box.addButton("Point at them", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec_()
+        if box.clickedButton() is copy_in:
+            return True
+        if box.clickedButton() is point:
+            return False
+        return None
 
     def _save_frames(self) -> None:
         """Write out what the analysis made, as .xyz or .pdb."""
@@ -1188,6 +1585,13 @@ class AnalysisTab(QWidget):
             "anywhere"
         )
         self.add.clicked.connect(self.add_panel)
+        self.run_all = QPushButton("Run all")
+        self.run_all.setToolTip(
+            "run every analysis on the grid, each on the run it has chosen "
+            "(Ctrl+Shift+R)"
+        )
+        self.run_all.clicked.connect(self.run_every_panel)
+        QShortcut(QKeySequence("Ctrl+Shift+R"), self, self.run_every_panel)
         self.status = QLabel()
 
         # what the right-hand side says when no panel is on it
@@ -1201,6 +1605,7 @@ class AnalysisTab(QWidget):
 
         bar = QHBoxLayout()
         bar.addWidget(self.add)
+        bar.addWidget(self.run_all)
         bar.addWidget(self.status)
         bar.addStretch(1)
 
@@ -1237,6 +1642,11 @@ class AnalysisTab(QWidget):
     def count(self) -> int:
         """How many panels are on the grid."""
         return len(self.shown)
+
+    def run_every_panel(self) -> None:
+        """Run the analyses on the grid, one after the other."""
+        for index in self.shown:
+            self.panels[index].run()
 
     def add_panel(self) -> None:
         """Put the first panel that is off the grid back on the end of it."""

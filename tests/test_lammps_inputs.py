@@ -559,7 +559,7 @@ def test_a_series_over_a_lammps_script_lands_a_folder_each(deck, finished,
 
     made = tmp_path / "runs" / "02.temp400"
     assert sorted(path.name for path in made.iterdir()) == [
-        "equil_struct.data", "in.setup", "lammps.in"]
+        ".d2d_series.json", "equil_struct.data", "in.setup", "lammps.in"]
     assert "variable       temp equal 400" in (made / "lammps.in").read_text()
     assert "read_data      equil_struct.data" in (made / "lammps.in").read_text()
 

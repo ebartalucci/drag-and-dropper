@@ -339,7 +339,7 @@ def test_a_run_read_again_stays_chosen_in_the_panel_that_was_on_it(
         next(one for one in window.session.found if one.software == "pdb")
     )
 
-    view = panel_of(window, "Structure in 3D (charges)")
+    view = panel_of(window, "Structure in 3D (charges, framework)")
     choose(view, dataset.name)
 
     choose_run(panel, dataset.name)
@@ -841,7 +841,7 @@ def test_switching_analysis_switches_what_is_drawn_on(window):
     panel.run()
     assert panel.view.currentWidget() is panel.canvas
 
-    panel = panel_of(window, "Structure in 3D (charges)")
+    panel = panel_of(window, "Structure in 3D (charges, framework)")
     panel.run()
     assert panel.view.currentWidget() is panel.page
     assert panel.figure.axes, "the figure of the other analysis was thrown away"
@@ -851,7 +851,7 @@ def test_switching_analysis_switches_what_is_drawn_on(window):
 
 
 def structure_panel(window):
-    return panel_of(window, "Structure in 3D (charges)")
+    return panel_of(window, "Structure in 3D (charges, framework)")
 
 
 def test_a_structure_is_plotted_in_3d_by_its_charges(window):
@@ -3543,3 +3543,416 @@ def test_enter_in_the_address_goes_there_rather_than_closing_the_window(
     assert dialog.chosen is None
     assert not dialog.isHidden() or dialog.result() == 0
     assert dialog.tree.topLevelItem(0).text(0) == "/scratch/me/co2rr/prod"
+
+
+# --- the framework view, which needs no reference data ----------------------
+
+
+def test_the_3d_panel_draws_the_framework_of_an_npt_run(qt_app):
+    """Every new control reaches the page: polyhedra, hidden atoms, the box."""
+    import json
+    import re
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from d2d.core.structure import Structure
+    from d2d.core.trajectory import Trajectory
+    from d2d.gui.analyses import Molecule3DPlotting, draw_molecule
+
+    def frame(a):
+        species, positions = [], []
+        for i in range(2):
+            for j in range(2):
+                for k in range(2):
+                    o = np.array([i, j, k]) * a
+                    species += ["Pb", "Cs", "I", "I", "I"]
+                    positions += [o, o + a / 2, o + [a / 2, 0, 0],
+                                  o + [0, a / 2, 0], o + [0, 0, a / 2]]
+        return Structure(species=species, positions=np.array(positions) % (2 * a),
+                         cell=np.eye(3) * 2 * a, pbc=True)
+
+    run = SimpleNamespace(data=Trajectory([frame(6.3 + 0.1 * t) for t in range(5)]),
+                          name="npt")
+    panel = Molecule3DPlotting()
+    panel.refresh(run)
+    assert "Pb" in panel.centers.placeholderText()
+    assert "I" in panel.vertices.placeholderText()
+
+    panel.polyhedra.setChecked(True)
+    panel.hide.setText("Cs")
+    panel.opacity.setValue(0.3)
+    panel.interval.setValue(60)
+
+    outcome = draw_molecule(None, {"trajectory": run},
+                            dict(panel.values(), frame=0))
+    data = json.loads(re.search(r"const DATA = (\{.*\});", outcome.html).group(1))
+
+    assert len(data["polyhedra"]) == len(data["frame_lines"]) == 5
+    assert data["polyhedra_style"]["opacity"] == 0.3
+    assert data["interval"] == 60
+    assert data["groups"][-1]["style"] == {}            # the Cs are hidden
+    assert "8 polyhedra" in outcome.summary and "6-fold" in outcome.summary
+
+
+def _flat_pdb_run():
+    """A .pdb run as an MD code writes it: the B-factor column all 0.00."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from d2d.core.structure import Structure
+    from d2d.core.trajectory import Trajectory
+
+    frames = []
+    for t in range(3):
+        frames.append(Structure(
+            species=["Pb", "I", "I"],
+            positions=[[0, 0, 0], [3.1 + 0.01 * t, 0, 0], [0, 3.1, 0]],
+            arrays={"temperature_factor": np.zeros(3),
+                    "charge": np.array([0.8, -0.4, -0.4])},
+        ))
+    return SimpleNamespace(data=Trajectory(frames), name="npt.pdb")
+
+
+def test_a_b_factor_left_at_zero_is_said_rather_than_drawn_blank(qt_app):
+    from PyQt5.QtCore import Qt
+
+    from d2d.gui.analyses import Molecule3DPlotting, draw_molecule
+
+    run = _flat_pdb_run()
+    panel = Molecule3DPlotting()
+    panel.refresh(run)
+    row = panel.color_by.findText("temperature_factor")
+    assert "every atom" in panel.color_by.itemData(row, Qt.ToolTipRole)
+    assert panel.color_by.itemData(panel.color_by.findText("charge"),
+                                   Qt.ToolTipRole) is None
+
+    panel.color_by.setCurrentText("temperature_factor")
+    outcome = draw_molecule(None, {"trajectory": run},
+                            dict(panel.values(), frame=0))
+    assert "0 on every atom in every frame" in outcome.summary
+    assert "nothing to colour" in outcome.html          # the legend says it too
+
+
+def test_the_controls_take_the_height_of_the_analysis_shown(window):
+    from d2d.gui.analysis_tab import AnalysisPanel
+
+    panel = window.findChildren(AnalysisPanel)[0]
+    kinds = [panel.kind.itemData(i) for i in range(panel.kind.count())]
+
+    panel.kind.setCurrentIndex(kinds.index("molecule3d"))
+    tall = panel.plotting.sizeHint().height()
+    panel.kind.setCurrentIndex(kinds.index("equilibration"))
+    short = panel.plotting.sizeHint().height()
+    # the 3D view's tabs no longer make every other analysis as tall
+    assert short < tall
+
+
+def test_every_panel_can_be_run_at_once(window, monkeypatch):
+    from d2d.gui.analysis_tab import AnalysisTab
+
+    tab = window.findChild(AnalysisTab)
+    tab.add_panel()
+    ran = []
+    for index in tab.shown:
+        monkeypatch.setattr(tab.panels[index], "run",
+                            lambda index=index: ran.append(index))
+    tab.run_all.click()
+    assert ran == tab.shown == [0, 1]
+
+
+def test_the_window_says_which_project_it_is_on(window):
+    assert window.windowTitle().startswith("drag-and-dropper")
+
+
+def test_a_figure_is_saved_with_the_code_that_makes_it_again(window, tmp_path,
+                                                             monkeypatch):
+    """Run, tick the option, save: the folder beside it redraws the figure."""
+    import math
+    import subprocess
+    import sys
+
+    import numpy as np
+    from matplotlib.image import imread
+    from PyQt5.QtWidgets import QFileDialog
+
+    rng = np.random.default_rng(1)
+    ener = tmp_path / "npt-1.ener"
+    rows = ["# Step Time[fs] Kin.[a.u.] Temp[K] Pot.[a.u.] Cons Qty[a.u.] UsedTime[s]"]
+    for i in range(200):
+        t = 300 + 30 * math.exp(-i / 30) + rng.normal(0, 4)
+        rows.append(f"{i} {i * 0.5} {0.01 + 1e-4 * t} {t} "
+                    f"{-100 + 1e-3 * rng.normal()} -99.5 0.1")
+    ener.write_text("\n".join(rows) + "\n")
+    window.session.load("npt-1", "cp2k", "thermodynamics", {"ener": ener})
+
+    panel = panel_of(window, "Check equilibration")
+    choose(panel, "npt-1")
+    panel.run()
+    assert panel.recipe is not None and panel.recipe[0] == "equilibration"
+
+    figure = tmp_path / "out" / "fig2.png"
+    figure.parent.mkdir()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(figure), "")))
+    panel.dpi.setValue(100)
+    panel.with_code.setChecked(True)
+    panel.save()
+
+    script = tmp_path / "out" / "fig2_reproduce" / "reproduce.py"
+    assert figure.is_file() and script.is_file()
+    done = subprocess.run([sys.executable, "-I", str(script)],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    again = imread(script.parent / "fig2_reproduced.png")
+    original = imread(figure)
+    assert again.shape == original.shape
+    # the window's canvas and a script's figure lay out the same; allow for
+    # a stray antialiased pixel all the same
+    assert np.mean(np.abs(again - original) > 0.05) < 0.002
+
+
+def test_a_long_run_can_be_read_one_frame_in_n(window, tmp_path):
+    a = 6.0
+    path = tmp_path / "long.xyz"
+    path.write_text("".join(
+        f"2\nLattice=\"{a} 0 0 0 {a} 0 0 0 {a}\" time={t}\nPb 0 0 0\nI {a / 2} 0 0\n"
+        for t in range(50)))
+    dialog = left(window).by_hand()
+    dialog.prefill("xyz", "trajectory", {"xyz": path})
+    assert dialog.frames.isVisibleTo(dialog)
+    dialog.every.setValue(10)
+    dialog.last_frame.setText("40")
+    dialog.load()
+
+    run = dialog.loaded
+    assert len(run.data) == 4                       # 0, 10, 20, 30
+    assert run.name == "long (every 10)"
+    assert run.options["step"] == 10 and run.options["stop"] == 40
+    assert "frames     : stop 40, step 10" in run.describe()
+
+
+def test_frames_that_are_not_numbers_are_said(window, tmp_path, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+
+    said = []
+    monkeypatch.setattr(QMessageBox, "critical",
+                        staticmethod(lambda *a: said.append(a[2])))
+    path = tmp_path / "one.xyz"
+    path.write_text("1\n\nPb 0 0 0\n")
+    dialog = left(window).by_hand()
+    dialog.prefill("xyz", "trajectory", {"xyz": path})
+    dialog.first_frame.setText("ten")
+    dialog.load()
+    assert dialog.loaded is None and "whole number" in said[0]
+
+
+def _tilted_run(frames=4):
+    """An a0a0c- CsPbI3 run, 6 degrees about c, a little noise per frame."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from d2d.core.structure import Structure
+    from d2d.core.trajectory import Trajectory
+
+    a, t, rng = 6.3, np.tan(np.radians(6.0)), np.random.default_rng(0)
+    species, positions = [], []
+    for i in range(2):
+        for j in range(2):
+            for k in range(2):
+                c, s = np.array([i, j, k]) * a, (-1) ** (i + j + k)
+                species += ["Pb", "I", "I", "I", "Cs"]
+                positions += [c, c + [a / 2, s * a / 2 * t, 0],
+                              c + [-s * a / 2 * t, a / 2, 0], c + [0, 0, a / 2],
+                              c + a / 2]
+    positions = np.array(positions) % (2 * a)
+    run = Trajectory([Structure(
+        species=species, cell=np.eye(3) * 2 * a, pbc=True, info={"time": 5.0 * f},
+        positions=positions + rng.normal(0, 0.02, positions.shape))
+        for f in range(frames)])
+    return SimpleNamespace(data=run, name="tilted", structure="trajectory")
+
+
+def test_the_framework_analysis_reports_the_tilt(qt_app):
+    from d2d.gui.analyses import (
+        FrameworkPlotting,
+        FrameworkProcessing,
+        draw_framework,
+    )
+    from matplotlib.figure import Figure
+
+    run = _tilted_run()
+    processing, plotting = FrameworkProcessing(), FrameworkPlotting()
+    processing.refresh(run)
+    assert "Pb" in processing.centers.placeholderText()
+    for kind in ("series", "distribution", "equilibration"):
+        plotting.kind.setCurrentText(kind)
+        figure = Figure()
+        outcome = draw_framework(figure, {"trajectory": run},
+                                 dict(processing.values(), **plotting.values()))
+        assert figure.axes, kind
+    assert "3D" in outcome.summary and "tilt" in outcome.summary
+    assert "verdict" in outcome.summary
+
+
+def test_the_3d_view_paints_the_octahedra_and_follows_a_descriptor(qt_app):
+    import json
+    import re
+
+    from d2d.gui.analyses import Molecule3DPlotting, draw_molecule
+
+    run = _tilted_run()
+    panel = Molecule3DPlotting()
+    panel.refresh(run)
+    panel.polyhedra.setChecked(True)
+    panel.poly_paint.setCurrentIndex(panel.poly_paint.findData("tilt_angle"))
+    panel.side_plot.setCurrentText("framework descriptor")
+    assert not panel.side_descriptor.isHidden()          # on its tab
+    panel.side_descriptor.setCurrentIndex(panel.side_descriptor.findData("tilt_c"))
+    outcome = draw_molecule(None, {"trajectory": run}, dict(panel.values(), frame=0))
+    data = json.loads(re.search(r"const DATA = (\{.*\});", outcome.html).group(1))
+    assert all("c" in mesh for mesh in data["polyhedra"][0])
+    assert data["side_plot"].startswith("data:image/png")
+    assert "polyhedra: tilt" in outcome.html
+
+
+def test_the_volume_side_plot_draws(qt_app):
+    from d2d.gui.analyses import Molecule3DPlotting, draw_molecule
+
+    run = _tilted_run()
+    panel = Molecule3DPlotting()
+    panel.refresh(run)
+    panel.side_plot.setCurrentText("average volume")
+    outcome = draw_molecule(None, {"trajectory": run}, dict(panel.values(), frame=0))
+    assert "data:image/png" in outcome.html
+
+
+def test_the_dynamics_analyses_draw_from_their_panels(qt_app):
+    from types import SimpleNamespace
+
+    import numpy as np
+    from matplotlib.figure import Figure
+
+    from d2d.core.structure import Structure
+    from d2d.core.trajectory import Trajectory
+    from d2d.gui.analyses import (
+        DynamicsProcessing,
+        MsdPlotting,
+        OrientationPlotting,
+        RdfPlotting,
+        RdfProcessing,
+        draw_msd,
+        draw_orientation,
+        draw_rdf,
+    )
+
+    rng = np.random.default_rng(0)
+    frames, x = [], rng.random((4, 3)) * 12
+    for t in range(60):
+        x = x + rng.normal(0, 0.05, x.shape)
+        carbon = x[3]                         # the C, with its N beside it
+        positions = np.vstack([x, carbon + [1.47, 0.1 * np.sin(t / 5), 0]]) % 12
+        frames.append(Structure(species=["I", "I", "Pb", "C", "N"],
+                                positions=positions, cell=np.eye(3) * 12, pbc=True,
+                                info={"time": float(t)}))
+    run = SimpleNamespace(data=Trajectory(frames), name="md", structure="trajectory")
+
+    for draw, processing, plotting, words in (
+        (draw_msd, DynamicsProcessing(), MsdPlotting(), "D(all)"),
+        (draw_rdf, RdfProcessing(), RdfPlotting(), "g_PbI"),
+        (draw_orientation, DynamicsProcessing(), OrientationPlotting(), "tau1"),
+    ):
+        figure = Figure()
+        outcome = draw(figure, {"trajectory": run},
+                       dict(processing.values(), **plotting.values()))
+        assert figure.axes and words in outcome.summary
+
+
+def test_a_series_is_read_from_its_folders_and_drawn_against_them(window, tmp_path,
+                                                                  monkeypatch):
+    """The Inputs tab's tree of runs, read in one go, values against T."""
+    import subprocess
+    import sys
+
+    import numpy as np
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QFileDialog
+
+    rng = np.random.default_rng(0)
+    root = tmp_path / "ladder"
+    for i, temperature in enumerate((250, 300, 350, 400, 450), 1):
+        folder = root / f"{i:02d}.temperature{temperature}"
+        folder.mkdir(parents=True)
+        rows = ["# Step Time[fs] Kin.[a.u.] Temp[K] Pot.[a.u.] Cons Qty[a.u.] UsedTime[s]"]
+        for step in range(120):
+            t = temperature + rng.normal(0, 3)
+            rows.append(f"{step} {step * 0.5} 0.01 {t} {-100 + 1e-4 * temperature} -99 0.1")
+        (folder / "npt-1.ener").write_text("\n".join(rows) + "\n")
+
+    window.session.project_dir = root
+    panel = panel_of(window, "Series of runs (trend, convergence)")
+    panel.source._read_below(0, panel.analysis.structures[0])
+    listed = panel.source.lists[0]
+    assert listed.count() == 5
+    assert all(listed.item(r).checkState() == Qt.Checked for r in range(5))
+
+    processing = panel.processing.currentWidget()
+    panel.refresh_options()
+    assert "temperature=300" in processing.table.toPlainText()
+    processing.quantity.setCurrentText("temperature")
+    panel.run()
+    assert panel.outcome is not None, "the series did not run"
+    assert "temperature against temperature, 5 runs" in panel.summary.toPlainText()
+
+    figure = tmp_path / "out" / "ladder.png"
+    figure.parent.mkdir()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(figure), "")))
+    panel.with_code.setChecked(True)
+    panel.save()
+    script = figure.parent / "ladder_reproduce" / "reproduce.py"
+    done = subprocess.run([sys.executable, "-I", str(script)],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "5 runs" in done.stdout
+
+
+def test_a_figure_saved_for_a_journal_is_its_column_wide(window, tmp_path,
+                                                         monkeypatch):
+    import subprocess
+    import sys
+
+    import numpy as np
+    from matplotlib.image import imread
+    from PyQt5.QtWidgets import QFileDialog
+
+    rows = ["# Step Time[fs] Kin.[a.u.] Temp[K] Pot.[a.u.] Cons Qty[a.u.] UsedTime[s]"]
+    rows += [f"{i} {i * 0.5} 0.01 {300 + np.sin(i / 5)} -100 -99 0.1" for i in range(80)]
+    ener = tmp_path / "md-1.ener"
+    ener.write_text("\n".join(rows) + "\n")
+    window.session.load("md-1", "cp2k", "thermodynamics", {"ener": ener})
+    panel = panel_of(window, "Check equilibration")
+    choose(panel, "md-1")
+    panel.run()
+
+    figure = tmp_path / "out" / "acs.png"
+    figure.parent.mkdir()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(figure), "")))
+    panel.preset.setCurrentText("ACS single column")
+    panel.aspect.setValue(1.0)
+    panel.dpi.setValue(200)
+    panel.with_code.setChecked(True)
+    panel.save()
+    height, width = imread(figure).shape[:2]
+    assert (width, height) == (650, 650)          # 3.25 in at 200 dpi, exactly
+
+    script = figure.parent / "acs_reproduce" / "reproduce.py"
+    assert "preset='ACS single column'" in script.read_text()
+    done = subprocess.run([sys.executable, "-I", str(script)],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    again = imread(script.parent / "acs_reproduced.png")
+    assert again.shape == imread(figure).shape

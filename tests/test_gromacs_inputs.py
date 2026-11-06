@@ -400,7 +400,7 @@ def test_a_series_over_an_mdp_lands_a_folder_each(deck, finished, tmp_path):
 
     made = tmp_path / "runs" / "02.ref_t310"
     assert sorted(path.name for path in made.iterdir()) == [
-        "md.mdp", "npt.cpt", "npt.gro"]
+        ".d2d_series.json", "md.mdp", "npt.cpt", "npt.gro"]
     assert "ref_t                   = 310" in (made / "md.mdp").read_text()
 
 

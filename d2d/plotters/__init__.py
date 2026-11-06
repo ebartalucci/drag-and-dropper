@@ -10,6 +10,8 @@ serves every code the parsers support::
     plot_levels    the orbital energies of a calculation, into a Figure
     plot_potential the planar-averaged electrostatic potential of one run
     plot_alignment two runs put on one energy scale, and the levels that follow
+    plot_framework the octahedra of a framework: distortion, tilt, links
+    plot_msd, plot_rdf, plot_orientation   how the atoms of a run move
     view_molecule  the general 3D view plot_charges and plot_orbital are uses of
 
 They are imported when they are asked for rather than here, so that the ones
@@ -35,6 +37,10 @@ _WHERE = {
     "build_alignment_figure": "alignment",
     "plot_potential": "alignment",
     "build_potential_figure": "alignment",
+    "plot_framework": "framework",
+    "plot_msd": "dynamics",
+    "plot_rdf": "dynamics",
+    "plot_orientation": "dynamics",
 }
 
 __all__ = sorted(_WHERE)

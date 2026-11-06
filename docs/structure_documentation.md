@@ -122,6 +122,28 @@ middle colour means exactly zero), `size_by`, `style` (`ball and stick`,
 `spacefill`, `stick`, `wireframe`), `bonds` (`auto` by distance, `file` as the
 file states them, `none`), `show_cell`, `unit`, `title`, `background`.
 
+For a trajectory, `animate=True` plays it (`max_frames` subsampled evenly,
+`frame_interval` ms apart; the page has play, step, a slider and a speed
+control). The cell is drawn per frame, so the box of an NPT run breathes as it
+did rather than staying the first one.
+
+The framework of a metal-halide material: `polyhedra=True` draws the
+coordination polyhedra, by default the halides within `polyhedra_cutoff`
+(3.8 Å) of every framework metal, so the PbI6 octahedra of a perovskite. A
+centre that has fewer in reach - five next to a vacancy, four, three - gets
+the polyhedron it actually has, nothing is completed. `polyhedra_centers`,
+`polyhedra_vertices` (symbols), `polyhedra_color` (None: the centre's element
+colour), `polyhedra_opacity`, `polyhedra_edges`. Across a periodic boundary a
+polyhedron is drawn whole, next to its centre. `hide="H C N"` leaves elements
+out of the picture, which with the polyhedra is the inorganic framework alone:
+
+    view_molecule(trajectory, animate=True, polyhedra=True, hide="H C N")
+
+Finding them is the analyser `d2d/analysers/polyhedra.py`, which works on any
+Structure: `coordination_polyhedra(structure, centers, vertices, cutoff)`
+gives one `Polyhedron` (centre, vertex indices, positions, distances, `n`) per
+centre, and `coordination_summary` counts them by coordination number.
+
 Nothing has to be installed for it: the page takes 3Dmol.js from a CDN. For a
 page that needs no network — a cluster, a laptop on a train — put a copy next
 to the plotter and it is inlined instead:
@@ -789,6 +811,34 @@ holds the picture (png/pdf/svg/eps at a chosen dpi, or the page as `.html` or
 `.png`), `Open in a browser`, and — for an analysis that produces structures —
 `Save the structures…` as .xyz or .pdb.
 
+*Saving a figure with its code*: tick `… with the code to reproduce it` on the
+`Save… ▾` menu, and saving `fig2.png` also writes `fig2_reproduce/` beside it:
+
+    fig2_reproduce/
+        reproduce.py        python reproduce.py  ->  fig2_reproduced.png
+        README.md           what it is, what made it (d2d commit, versions)
+        requirements.txt    the numpy and matplotlib it was made with
+        fig2.png            the figure as saved, to compare against
+        data/<run>/...      a copy of every file the figure was read from
+        d2d/                the library as it stood, without the window
+
+The script is short and meant to be read: the same `parse(...)` call that
+read each file, every setting of the panel written out as `VALUES`, and
+`d2d.figures.make(key, runs, VALUES)` - the very call the panel made, since
+the drawing of every analysis lives in `d2d/figures.py`, which needs no Qt.
+It is the last *run* that is written, not the controls as they stand. Only
+numpy and matplotlib need installing; the copy of d2d is the code as it was,
+uncommitted changes included. Data past 500 MB is asked about: copy it in, or
+point the script at where it is. From a script, `d2d.reproduce.write_bundle`
+does the same.
+
+Keys: `Ctrl+R` (or `Ctrl+Return`) runs the panel the cursor is in, `Run all`
+or `Ctrl+Shift+R` every panel on the grid, `Ctrl+1/2/3` go to the Lab deck,
+Analysis and Inputs tabs. A run menu with nothing to offer says so beside it.
+The window is drawn with one style sheet (`d2d/gui/style.py`, the Lab deck's
+palette); a panel's rows take the height of the analysis shown, not of the
+tallest one.
+
 What the analyses are:
 
 * *Thermodynamic quantities*: its quantities, x axis and title.
@@ -797,10 +847,16 @@ What the analyses are:
   verdict are taken over (`auto`, a fraction like `0.2`, a frame like `500`,
   or `-100` for a hundred frames from the end). Plotting: title and bins. The
   report is beside the picture.
-* *Structure in 3D (charges)*: processing is which frame; plotting is `colour
+* *Structure in 3D (charges, framework)*: processing is which frame; plotting is `colour
   by`, which offers everything the structure holds per atom and starts on its
   charges, so a `.mol2` or a Bader analysis draws its charges with no setting
-  up, plus `size by`, `colours`, `style`, the ends of the scale and the cell.
+  up. The plotting options are in four tabs: *colour* (`size by`, `colours`,
+  the ends of the scale), *atoms* (style, atom and stick radius, bonds,
+  elements to hide, background), *framework* (polyhedra on/off with their
+  centres, corners, cutoff, opacity, colour and edges; the cell and its
+  colour) and *trajectory* (play the run or draw one frame, how many frames,
+  frame time, the side plot). With polyhedra on, the summary counts them by
+  coordination number for the frame chosen.
   `protons` appears when the quantity is a count of electrons, as a Bader
   analysis gives: `Z` for an all-electron calculation, `C=4 H=1 S=6` for the
   valence of the pseudopotentials, and the colours become net charges.

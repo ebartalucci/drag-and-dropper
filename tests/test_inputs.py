@@ -980,8 +980,11 @@ def test_a_dynamics_becomes_a_geometry_optimisation_of_five_temperatures(
         run.write(written)
 
     folder = written / "geo-opt" / "05.temperature500"
+    # and what was varied for it, for the Analysis tab to put the runs against
     assert sorted(p.name for p in folder.iterdir()) == \
-        ["energy.inp", "run.sh", "start.xyz"]
+        [".d2d_series.json", "energy.inp", "run.sh", "start.xyz"]
+    from d2d.workflows.series import parameters_of
+    assert parameters_of(folder) == {"temperature": 500}
     assert cp2k.Input.read(folder / "energy.inp")["GLOBAL/RUN_TYPE"] == "GEO_OPT"
 
 

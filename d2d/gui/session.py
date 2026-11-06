@@ -18,7 +18,8 @@ from pathlib import Path
 import numpy as np
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from ..parsers import available, parse
+from ..io.cache import cached_parse
+from ..parsers import available
 from ..projects import Project, Projects
 from ..workflows import detect
 
@@ -45,6 +46,16 @@ class Dataset:
             f"units      : {getattr(self.data, 'metadata', {}).get('units', '?')}",
         ]
         lines.append(f"size       : {self.size()}")
+        frames = {key: self.options[key] for key in ("start", "stop", "step")
+                  if self.options.get(key) not in (None, 0, 1)}
+        if frames:
+            lines.append("frames     : " + ", ".join(
+                f"{key} {value}" for key, value in frames.items()))
+        cache = getattr(self.data, "metadata", {}).get("cache_status")
+        if cache:
+            lines.append("cache      : " + (
+                "loaded from the cached copy" if cache == "loaded"
+                else "cached for next time"))
 
         available_names = getattr(self.data, "available", None)
         if available_names is None:  # something with no interface to list
@@ -118,6 +129,7 @@ class Session(QObject):
         self._software = (software or codes[0]).strip().lower()
 
         self.datasets: dict[str, Dataset] = {}
+        self.use_cache = True        # large files are parsed once, see io.cache
         self.projects = Projects() if projects is None else projects
         self.project: Project | None = self.projects.by_path(self._project_dir)
 
@@ -204,6 +216,8 @@ class Session(QObject):
         software: str,
         structure: str,
         files: dict[str, str | Path],
+        *,
+        refresh: bool = False,
         **options,
     ) -> Dataset:
         """
@@ -212,11 +226,15 @@ class Session(QObject):
         Whatever `parse` raises is left to raise: the tab that asked for the
         load is the one that knows how to show the mistake.
 
+        Large files go through the cache (`d2d.io.cache`) unless the session
+        says not to (`use_cache`); `refresh` reads them from source again.
+
         A name read again is read again from wherever it is read from now: the
         files it used to be read from stop meaning it, so that the way of
         reading the folder that was corrected is offered again as itself.
         """
-        data = parse(software, structure, files, **options)
+        data = cached_parse(software, structure, files, cache=self.use_cache,
+                            refresh=refresh, **options)
         dataset = Dataset(
             name=name,
             software=software,
@@ -284,6 +302,39 @@ class Session(QObject):
                 for index, candidate in enumerate(self.found)
                 if self.read_as(candidate) is None]
 
+    def read_below(self, structures, folder=None, depth: int = 4) -> list[Dataset]:
+        """
+        Read every run of these kinds in the folders below `folder` (the one
+        in use by default), each named after the path that leads to it -
+        '02.temperature350/01.pw_cutoff400' - which is what a series is.
+
+        One run per folder, the best way of reading it; a folder read before
+        is not read again.
+        """
+        root = Path(folder or self._project_dir)
+        wanted = {structures} if isinstance(structures, str) else set(structures)
+        found = []
+        for place in sorted(_folders_below(root, depth)):
+            try:
+                candidates = detect(place)
+            except (OSError, ValueError):
+                continue
+            best = next((c for c in candidates
+                         if c.complete and c.structure in wanted), None)
+            if best is None:
+                continue
+            already = self.read_as(best)
+            if already is not None:
+                found.append(already)
+                continue
+            name = self.unique_name(str(place.relative_to(root)) or place.name)
+            try:
+                found.append(self.load(name, best.software, best.structure,
+                                       dict(best.files)))
+            except (LookupError, OSError, TypeError, ValueError) as error:
+                self.message.emit(f"{place.name}: not read ({error})")
+        return found
+
     def unique_name(self, wanted: str) -> str:
         """`wanted`, or 'wanted (2)' when that one is taken."""
         name, count = wanted, 1
@@ -291,6 +342,23 @@ class Session(QObject):
             count += 1
             name = f"{wanted} ({count})"
         return name
+
+
+def _folders_below(root: Path, depth: int):
+    """Every folder under `root`, `depth` deep at most, hidden ones left out."""
+    def children(folder):
+        try:
+            return [child for child in folder.iterdir()
+                    if child.is_dir() and not child.name.startswith(".")]
+        except OSError:                      # unreadable: nothing below it
+            return []
+
+    level = [root]
+    for _ in range(depth):
+        level = [child for folder in level for child in children(folder)]
+        yield from level
+        if not level:
+            return
 
 
 def _key(software: str, structure: str, files) -> tuple:

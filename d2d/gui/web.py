@@ -293,6 +293,52 @@ class PageView(QWidget):
         )
         return True
 
+    def capture_frames(self, every: int, done) -> bool:
+        """
+        Picture every `every`-th frame of the run the page plays, for a movie.
+
+        The page shows each frame and hands its picture back, one at a time,
+        so this returns at once and calls `done(pngs, side, markers)` when the
+        last one is in: the PNG bytes of each frame, and the side plot and
+        where its marker sits for each of them (None when there is no plot).
+        False when there is no animated page to picture.
+        """
+        if self.view is None:
+            return False
+        page = self.view.page()
+
+        def started(info):
+            if not info or not info.get("n"):
+                done(None, None, None)
+                return
+            frames = list(range(0, int(info["n"]), max(1, int(every))))
+            pngs: list[bytes] = []
+
+            def take(k):
+                if k == len(frames):
+                    page.runJavaScript("window.d2dShow(0)")
+                    side = _decoded(info.get("side"))
+                    markers = info.get("markers")
+                    if markers:
+                        markers = [markers[min(i, len(markers) - 1)] for i in frames]
+                    done(pngs, side, markers)
+                    return
+
+                def landed(uri, k=k):
+                    picture = _decoded(uri)
+                    if picture is not None:
+                        pngs.append(picture)
+                    take(k + 1)
+                page.runJavaScript(f"window.d2dShow({frames[k]})", landed)
+
+            take(0)
+
+        page.runJavaScript(
+            "(function(){if(!window.d2dShow) return null;"
+            "return {n: window.d2dFrames, side: DATA.side_plot || null,"
+            " markers: DATA.side_markers || null};})()", started)
+        return True
+
     def clear(self) -> None:
         self.html = None
         self.path = None
@@ -342,3 +388,15 @@ class PageView(QWidget):
         download.setPath(path)
         download.accept()
         self.message.emit(f"saved → {path}")
+
+
+def _decoded(uri):
+    """The bytes of a 'data:image/png;base64,...' URI, None when it is not one."""
+    import base64
+
+    if not uri or "," not in str(uri):
+        return None
+    try:
+        return base64.b64decode(str(uri).split(",", 1)[1])
+    except ValueError:
+        return None

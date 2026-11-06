@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QSpinBox,
     QTreeView,
     QVBoxLayout,
     QWidget,
@@ -99,8 +100,43 @@ class LoadRunDialog(QDialog):
             "off keeps the numbers as the code wrote them (--native)"
         )
 
+        # a long run need not be read whole: every n-th frame of a stretch
+        self.first_frame = QLineEdit()
+        self.first_frame.setPlaceholderText("first")
+        self.last_frame = QLineEdit()
+        self.last_frame.setPlaceholderText("end")
+        for box in (self.first_frame, self.last_frame):
+            box.setMaximumWidth(80)
+        self.first_frame.setToolTip("the first frame read, counting from 0")
+        self.last_frame.setToolTip("the frame reading stops before; empty is "
+                                   "the end of the run")
+        self.every = QSpinBox()
+        self.every.setRange(1, 1_000_000)
+        self.every.setToolTip("read one frame in this many: 10 reads a tenth "
+                              "of the run, ten times faster")
+        frames = QHBoxLayout()
+        frames.setContentsMargins(0, 0, 0, 0)
+        for widget in (QLabel("from"), self.first_frame, QLabel("to"),
+                       self.last_frame, QLabel("every"), self.every):
+            frames.addWidget(widget)
+        frames.addStretch(1)
+        self.frames = QWidget()
+        self.frames.setLayout(frames)
+
+        self.cache = QCheckBox("keep a fast copy of large files")
+        self.cache.setChecked(session.use_cache)
+        self.cache.setToolTip(
+            "the first read of a large file also writes it, parsed, into a "
+            ".d2d_cache folder beside it, and later reads load that instead; "
+            "a file written again is read again"
+        )
+        self.refresh = QCheckBox("read from the files, not the fast copy")
+        self.refresh.setToolTip("for when the copy is suspected of being stale")
+
         form = QFormLayout()
         form.addRow("Name", self.name)
+        self.frames_label = QLabel("Frames")
+        form.addRow(self.frames_label, self.frames)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.ok = buttons.button(QDialogButtonBox.Ok)
@@ -114,6 +150,8 @@ class LoadRunDialog(QDialog):
         left.addWidget(self.roles)
         left.addLayout(form)
         left.addWidget(self.convert)
+        left.addWidget(self.cache)
+        left.addWidget(self.refresh)
         left.addStretch(1)
 
         middle = QHBoxLayout()
@@ -234,6 +272,8 @@ class LoadRunDialog(QDialog):
             self.roles_layout.addWidget(row)
             self._role_rows[role] = row
         self._built = (code, structure)
+        for widget in (self.frames, self.frames_label):
+            widget.setVisible(structure == "trajectory")
 
         self.roles_hint.setText(
             f"<b>{code}</b> builds a <b>{structure}</b> from: "
@@ -278,7 +318,12 @@ class LoadRunDialog(QDialog):
         self._remember()
 
         self.name.setText(name)
-        self.convert.setChecked(bool((options or {}).get("convert_units", True)))
+        options = options or {}
+        self.convert.setChecked(bool(options.get("convert_units", True)))
+        start, stop = options.get("start"), options.get("stop")
+        self.first_frame.setText(str(start) if start else "")
+        self.last_frame.setText("" if stop is None else str(stop))
+        self.every.setValue(int(options.get("step") or 1))
         self._editing(replacing)
 
     def start_fresh(self) -> None:
@@ -333,19 +378,30 @@ class LoadRunDialog(QDialog):
                  if row.text()}
         self._remember()
 
+        try:
+            frames = self._frames() if structure == "trajectory" else {}
+        except ValueError as error:
+            QMessageBox.critical(self, "Could not read this run", str(error))
+            return
+
         name = self.name.text().strip()
         if not name:
             first = next(iter(files.values()), "")
             name = Path(first).stem if first else structure
+            if frames.get("step", 1) > 1:     # a strided read says so
+                name += f" (every {frames['step']})"
         # a run read again keeps its name, and so keeps its place in the
         # panels; anything else is a run of its own and is not written over
         if name != self._replacing:
             name = self.session.unique_name(name)
 
         try:
+            self.session.use_cache = self.cache.isChecked()
             self.loaded = self.session.load(
                 name, code, structure, files,
+                refresh=self.refresh.isChecked(),
                 convert_units=self.convert.isChecked(),
+                **frames,
             )
         except (LookupError, OSError, TypeError, ValueError) as error:
             QMessageBox.critical(
@@ -356,8 +412,29 @@ class LoadRunDialog(QDialog):
 
         again = name == self._replacing
         self.name.clear()
+        self.refresh.setChecked(False)
         self.start_fresh()          # kept and opened again: a run of its own
         self.session.message.emit(
             f"{'read again' if again else 'loaded'} {name}: {self.loaded.size()}"
         )
         self.accept()
+
+    def _frames(self) -> dict:
+        """start/stop/step as `parse` takes them, only those not the default."""
+        found = {}
+        for key, box in (("start", self.first_frame), ("stop", self.last_frame)):
+            text = box.text().strip()
+            if not text:
+                continue
+            try:
+                found[key] = int(text)
+            except ValueError:
+                raise ValueError(
+                    f"the {'first' if key == 'start' else 'last'} frame is a "
+                    f"whole number, not {text!r}"
+                ) from None
+        if found.get("start") == 0:
+            del found["start"]
+        if self.every.value() > 1:
+            found["step"] = self.every.value()
+        return found
