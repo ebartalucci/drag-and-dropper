@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..analysers.octahedra import FRAME_QUANTITIES, QUANTITIES
+from ..analysers.octahedra import BRIDGE_QUANTITIES, FRAME_QUANTITIES, QUANTITIES
 from .style import PLOT_STYLE
 
 KINDS = ("series", "distribution")
@@ -78,8 +78,8 @@ def _series(ax, found, name, x):
         return
     scale = _SCALE.get(name, 1.0)
     if name in FRAME_QUANTITIES:
-        if name == "bridge_angle":
-            values = [f.bridge_angles for f in found.frames]
+        if name in BRIDGE_QUANTITIES:
+            values = [f.bridge_values(name) for f in found.frames]
             middle, low, high = _bands(values)
             ax.plot(x, middle, lw=1.3)
             ax.fill_between(x, low, high, alpha=0.2)
@@ -104,8 +104,8 @@ def _distribution(ax, found, name, bins):
         ax.set_xlabel("tilt (°)")
         ax.legend(fontsize=8)
     else:
-        if name == "bridge_angle":
-            values = np.concatenate([f.bridge_angles for f in found.frames])
+        if name in BRIDGE_QUANTITIES:
+            values = np.concatenate([f.bridge_values(name) for f in found.frames])
         elif name in FRAME_QUANTITIES:
             values = found.series()[name]
         else:

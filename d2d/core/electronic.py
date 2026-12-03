@@ -65,6 +65,12 @@ class ChiralDescriptors:
 
     octahedral_tilt_angle: float | None = None   # Octahedral tilt angle, in degrees
     bond_angle_variance: float | None = None     # Variance of bond angles, as a measure of distortion
+    bond_length_distortion: float | None = None  # Delta d, intra-octahedral, dimensionless
+    bridge_angle: float | None = None            # beta, equatorial M-X-M angle, in degrees
+    delta_beta: float | None = None              # |beta_1 - beta_2| over trans bridges, degrees
+    delta_beta_in: float | None = None           # the same on beta projected in the layer plane
+    delta_beta_out: float | None = None          # the same on beta projected out of it
+    delta_beta_static: float | None = None       # Delta beta of the run-averaged angles (no thermal floor)
     #....
 
     metadata: dict = field(default_factory=dict) # additional metadata

@@ -46,6 +46,12 @@ class Trajectory:
                     f"{type(frame).__name__}"
                 )
 
+    @classmethod
+    def from_ase(cls, frames) -> "Trajectory":
+        """A list of ase.Atoms (or one) as a Trajectory; see parsers.ase_io."""
+        from ..parsers.ase_io import trajectory_from_ase
+        return trajectory_from_ase(frames)
+
     def __len__(self):
         return len(self.frames)
 

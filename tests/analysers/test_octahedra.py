@@ -151,3 +151,121 @@ def test_a_value_per_octahedron_goes_on_its_metal():
     assert len(on_atoms) == 40
     assert np.isfinite(on_atoms[frame.centers]).all()
     assert np.isnan(np.delete(on_atoms, frame.centers)).all()
+
+
+# --- inter-octahedral: beta, Delta beta ------------------------------------------
+
+
+def chiral_layer(d1=0.0, d2=0.0, out_of_plane=False, noise=0.0, rng=None):
+    """
+    One 2x2 sheet of PbI6 in a tall cell. The equatorial iodides of the a
+    chains are pushed sideways (in the plane along b, or out of it along c)
+    by d1 between octahedra 0 and 1 and by d2 between 1 and the next 0: each
+    octahedron is bent by beta_1 on one side and beta_2 on the other, with
+    beta = 180 - 2 atan(2 d / A). The b links stay straight.
+    """
+    push = np.array([0, 0, 1.0]) if out_of_plane else np.array([0, 1.0, 0])
+    species, positions = [], []
+    for i in range(2):
+        for j in range(2):
+            c = np.array([i * A, j * A, 0.0])
+            species += ["Pb", "I", "I", "I", "I"]
+            positions += [c, c + [A / 2, 0, 0] + (d1 if i == 0 else d2) * push,
+                          c + [0, A / 2, 0], c + [0, 0, A / 2], c - [0, 0, A / 2]]
+    positions = np.array(positions)
+    if noise:
+        positions = positions + rng.normal(0, noise, positions.shape)
+    cell = np.diag([2 * A, 2 * A, 30.0])
+    fractional = positions @ np.linalg.inv(cell)
+    return Structure(species=species, positions=(fractional - np.floor(fractional)) @ cell,
+                     cell=cell, pbc=True)
+
+
+def beta_of(d):
+    return 180.0 - 2 * np.degrees(np.arctan(2 * d / A))
+
+
+def test_a_straight_layer_has_no_delta_beta():
+    frame = first(chiral_layer())
+    assert frame.dimensionality == 2
+    assert frame.bridge_equatorial.all() and len(frame.bridge_angles) == 8
+    assert np.allclose(frame.bridge_angles, 180) and np.allclose(frame.bridge_in, 180)
+    for name in ("delta_beta", "delta_beta_in", "delta_beta_out", "delta_beta_cis"):
+        assert np.allclose(getattr(frame, name), 0, atol=1e-8)
+
+
+def test_an_in_plane_bend_is_delta_beta_in():
+    frame = first(chiral_layer(0.4, 0.1))
+    expected = abs(beta_of(0.4) - beta_of(0.1))
+    assert np.allclose(frame.delta_beta, expected, atol=1e-6)
+    assert np.allclose(frame.delta_beta_in, expected, atol=1e-6)
+    assert np.allclose(frame.delta_beta_out, 0, atol=1e-6)
+    # cis: the most bent a link against a straight b link
+    assert np.allclose(frame.delta_beta_cis, 180 - beta_of(0.4), atol=1e-6)
+
+
+def test_an_out_of_plane_bend_is_delta_beta_out():
+    frame = first(chiral_layer(0.4, 0.1, out_of_plane=True))
+    expected = abs(beta_of(0.4) - beta_of(0.1))
+    assert np.allclose(frame.delta_beta_out, expected, atol=1e-6)
+    assert np.allclose(frame.delta_beta_in, 0, atol=1e-6)
+
+
+def test_delta_beta_does_not_care_how_the_crystal_is_turned():
+    s = chiral_layer(0.4, 0.1)
+    turn = np.linalg.qr(np.random.default_rng(3).normal(size=(3, 3)))[0]
+    turn *= np.sign(np.linalg.det(turn))
+    moved = Structure(species=s.species, positions=s.positions @ turn.T,
+                      cell=s.cell @ turn.T, pbc=True)
+    a, b = first(s), first(moved)
+    for name in ("delta_beta", "delta_beta_in", "delta_beta_out"):
+        assert np.allclose(getattr(a, name), getattr(b, name), atol=1e-4)   # arccos near 180
+
+
+def test_a_3d_framework_has_delta_beta_but_no_in_or_out():
+    frame = first(perovskite(8.0))
+    assert np.allclose(frame.delta_beta, 0, atol=1e-6)    # a0a0c-: both sides alike
+    assert np.isnan(frame.delta_beta_in).all() and np.isnan(frame.delta_beta_out).all()
+
+
+def test_the_static_delta_beta_removes_the_thermal_floor():
+    rng = np.random.default_rng(1)
+    for d1, d2 in ((0.0, 0.0), (0.4, 0.1)):
+        run = Trajectory([chiral_layer(d1, d2, noise=0.08, rng=rng) for _ in range(60)])
+        found = framework_descriptors(run)
+        along_run = np.nanmean(found.series()["delta_beta"])
+        static = found.static_delta_beta()["delta_beta"]
+        expected = abs(beta_of(d1) - beta_of(d2))
+        if expected == 0:
+            assert along_run > 2.0                         # the floor is there ...
+        assert abs(static - expected) < 1.0                # ... and gone, unbiased (1/sqrt N left)
+
+
+def test_one_frame_static_is_that_frame():
+    found = framework_descriptors(chiral_layer(0.4, 0.1))
+    assert np.isclose(found.static_delta_beta()["delta_beta"],
+                      found.series()["delta_beta"][0])
+
+
+def test_the_chiral_descriptors_get_the_run_means():
+    from d2d.analysers.octahedra import to_chiral_descriptors
+    found = framework_descriptors(chiral_layer(0.4, 0.1))
+    d = to_chiral_descriptors(found)
+    assert np.isclose(d.delta_beta, abs(beta_of(0.4) - beta_of(0.1)))
+    assert np.isclose(d.delta_beta_in, d.delta_beta) and abs(d.delta_beta_out) < 1e-6
+    assert d.bond_angle_variance is not None and d.bridge_angle < 180
+    assert "delta_beta_cis" in d.metadata["octahedra"]["mean"]
+    assert "Δβ" in found.summary
+
+
+def test_an_off_centred_metal_keeps_its_long_bonds():
+    # a lone-pair Sn: pushed 0.9 A along a, so one bond is ~4.05 A, past the old 3.8 cutoff
+    s = perovskite()
+    moved = s.positions.copy()
+    moved[0] += [0.9, 0, 0]
+    shifted = Structure(species=s.species, positions=moved, cell=s.cell, pbc=True)
+    frame = first(shifted)
+    assert (frame.n == 6).all() and frame.dimensionality == 3
+    assert frame.bond_length_distortion[0] > 1e-3
+    old = first(shifted, nearest=None)                 # every halide within 3.8 A
+    assert (old.n == 5).sum() == 1

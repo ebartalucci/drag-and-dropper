@@ -16,6 +16,12 @@ A centre keeps whatever it has within `cutoff`, so an octahedron that lost a
 halide (five, four left) is still found, as what it is. Nothing is completed
 or idealised: this is what the structure holds.
 
+With `nearest=6` a centre keeps instead its six closest vertices, however
+long the bond, as long as they are within `cutoff` (then only a reach). That
+is the octahedron of a strongly off-centred metal - Sn(II), Ge(II), whose
+lone pair pushes one to three bonds past 4 Angstrom - which a fixed cutoff
+cuts down to three or four corners. It is what the framework descriptors use.
+
 With a cell the distances are taken across the boundaries, and the positions
 of the vertices are those of the periodic image next to the centre, so a
 polyhedron sitting on a face of the box comes out whole rather than split in
@@ -38,6 +44,9 @@ METALS = ("Pb", "Sn", "Ge", "Bi", "Sb", "Ag", "Au", "In", "Tl", "Cu", "Mn",
           "Ni", "Cr", "Eu", "Yb", "Ga", "Al", "Sc", "Y", "Nb", "Mo", "W")
 
 DEFAULT_CUTOFF = 3.8      # Angstrom; Pb-I is ~3.2, the next halide is past 5
+NEAREST_REACH = 6.0       # Angstrom; how far `nearest` looks: past the longest
+                          # Sn-I of an off-centred octahedron (~5.3), short of
+                          # the next halide of a perovskite (~7)
 
 
 @dataclass
@@ -61,6 +70,7 @@ def coordination_polyhedra(
     vertices=None,
     cutoff: float = DEFAULT_CUTOFF,
     min_vertices: int = 3,
+    nearest: int | None = None,
 ) -> list[Polyhedron]:
     """
     The polyhedra of `structure`: every centre and what is within `cutoff`.
@@ -78,6 +88,9 @@ def coordination_polyhedra(
     min_vertices
         Fewest vertices a polyhedron is kept with; three is the fewest that
         enclose anything.
+    nearest
+        Keep at most this many vertices per centre, the closest ones within
+        `cutoff`; None keeps all within `cutoff`.
     """
     if structure.positions is None:
         raise ValueError("this structure has no positions to find polyhedra in")
@@ -119,6 +132,8 @@ def coordination_polyhedra(
         for row_of, near in zip(np.split(rows, cuts), np.split(cols, cuts)):
             if len(near) < min_vertices:
                 continue
+            if nearest is not None:
+                near = near[:nearest]
             row = row_of[0]
             center = int(chunk[row])
             found.append(Polyhedron(

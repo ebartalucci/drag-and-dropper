@@ -48,7 +48,7 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from . import bader, cp2k, cube, gromacs, lammps, qe, saved, structures, vasp
+from . import ase_io, bader, cp2k, cube, gromacs, lammps, qe, saved, structures, vasp
 
 # which module a code's parsers live in, for whatever else it says about
 # itself; `FILES` (what its files are called) is read from here.
@@ -56,7 +56,7 @@ _MODULES = {
     "cp2k": cp2k, "lammps": lammps, "gromacs": gromacs, "bader": bader,
     "vasp": vasp, "qe": qe, "cube": cube,
     "xyz": structures, "pdb": structures, "mol2": structures,
-    "dcd": structures, "d2d": saved,
+    "dcd": structures, "d2d": saved, "ase": ase_io,
 }
 
 # (software or file format, data structure) -> the function that builds it.
@@ -94,6 +94,9 @@ PARSERS = {
     ("mol2", "trajectory"): structures.mol2_trajectory,
     ("dcd", "structure"): structures.dcd_structure,
     ("dcd", "trajectory"): structures.dcd_trajectory,
+    # anything ASE reads: its .traj, extxyz, LAMMPS dumps ...
+    ("ase", "structure"): ase_io.ase_structure,
+    ("ase", "trajectory"): ase_io.ase_trajectory,
 
     # what d2d itself wrote: a data structure parsed once and saved, read
     # back as it was rather than parsed again (see d2d.writers)

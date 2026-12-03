@@ -156,17 +156,34 @@ class RDF:
     coordination: np.ndarray        # (B,) running coordination number
     pair: tuple
 
+    def first_shell(self, width: float = 0.1) -> tuple[float, float]:
+        """
+        (r, n): where the first shell ends and how many b are in it.
+
+        The end is the first minimum after the peak of g smoothed over `width` Å:
+        the histogram of one or a few frames is mostly empty bins, and the first
+        of them right after the peak is not where the shell ends.
+        """
+        step = float(self.r[1] - self.r[0]) if len(self.r) > 1 else 1.0
+        sigma = max(width / step, 1e-9)
+        half = int(np.ceil(4 * sigma))
+        kernel = np.exp(-0.5 * (np.arange(-half, half + 1) / sigma) ** 2)
+        smooth = np.convolve(self.g, kernel / kernel.sum(), mode="same")
+        peak = int(np.argmax(smooth))
+        rising = np.nonzero(np.diff(smooth[peak:]) > 1e-12 * smooth[peak])[0]
+        # the first bin after the peak where g starts to rise again (the end of
+        # an empty gap, or the bottom of a dip); the whole range when it never does
+        low = peak + int(rising[0]) if len(rising) else len(self.g) - 1
+        return float(self.r[low]), float(self.coordination[low])
+
     @property
     def summary(self) -> str:
         a, b = self.pair
         peak = int(np.argmax(self.g))
         lines = [f"g_{a}{b}(r): first peak {self.g[peak]:.2f} at {self.r[peak]:.3f} Å"]
-        # the first minimum after the peak, where the first shell ends
-        after = self.g[peak:]
-        if len(after) > 2:
-            low = peak + int(np.argmin(after[: max(3, len(after) // 2)]))
-            lines.append(f"first shell to {self.r[low]:.3f} Å: "
-                         f"{self.coordination[low]:.2f} {b} around each {a}")
+        if len(self.g) > 2:
+            end, n = self.first_shell()
+            lines.append(f"first shell to {end:.3f} Å: {n:.2f} {b} around each {a}")
         return "\n".join(lines)
 
 

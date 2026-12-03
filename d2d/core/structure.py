@@ -104,6 +104,12 @@ class Structure:
         return cls(species=species, positions=positions, cell=cell, pbc=pbc,
                    **kwargs)
 
+    @classmethod
+    def from_ase(cls, atoms) -> "Structure":
+        """One ase.Atoms as a Structure; see parsers.ase_io."""
+        from ..parsers.ase_io import structure_from_ase
+        return structure_from_ase(atoms)
+
     def __len__(self):
         return self.n_atoms
 
