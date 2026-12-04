@@ -945,3 +945,130 @@ def structure(pos, *, convert_units: bool = True, index: int = 0) -> Structure:
     if not run.frames:
         raise ValueError(f"{pos} holds no frame {index}")
     return run[0 if index >= 0 else index]
+
+
+# --- runs without a vasprun.xml: EIGENVAL + OUTCAR ----------------------------------
+# A large SOC run's vasprun.xml (with LORBIT projections) is often not copied back
+# from the cluster. EIGENVAL and OUTCAR are small and hold all a band-edge analysis
+# needs: eigenvalues and occupations per k-point, the electron count, E-fermi, the
+# total energy and whether the SCF converged.
+
+_SCF_MARKERS = ("DAV:", "RMM:", "CGA:", "DIA:", "ALL:", "EDD:")
+
+
+def read_eigenval(path: str | Path) -> BandStructure:
+    """
+    BandStructure from a VASP EIGENVAL: fractional k-points, weights, eigenvalues
+    and occupations, both (Nspin, Nk, Nband). ISPIN=1 and noncollinear/SOC runs
+    give one channel (idx E occ), ISPIN=2 two (idx E_up E_dn occ_up occ_dn).
+    No k-path is built: an SCF mesh has none; a line-mode run's labels live in
+    its KPOINTS, not here.
+    """
+    path = Path(path)
+    if path.is_dir():
+        path = path / "EIGENVAL"
+    lines = path.read_text().splitlines()
+    _, nk, nb = (int(float(x)) for x in lines[5].split()[:3])
+    i, kpts, weights, E, O = 6, [], [], [], []
+    for _ in range(nk):
+        while not lines[i].strip():
+            i += 1
+        head = lines[i].split()
+        kpts.append([float(x) for x in head[:3]])
+        weights.append(float(head[3]) if len(head) > 3 else 1.0)
+        block = np.array([l.split() for l in lines[i + 1:i + 1 + nb]], float)
+        i += 1 + nb
+        if block.shape[1] == 5:                 # ISPIN=2
+            E.append(block[:, 1:3].T); O.append(block[:, 3:5].T)
+        else:                                   # ISPIN=1 or SOC
+            E.append(block[:, 1:2].T); O.append(block[:, 2:3].T)
+    return BandStructure(
+        k_points=np.array(kpts),
+        eigenvalues=np.transpose(E, (1, 0, 2)),   # (Nspin, Nk, Nb)
+        weights=np.array(weights),
+        occupations=np.transpose(O, (1, 0, 2)),
+    )
+
+
+def read_outcar(path: str | Path) -> dict:
+    """
+    What an OUTCAR says about the run, as a plain dict:
+    finished (timing footer written), converged (finished and EDIFF reached),
+    scf_steps (electronic steps of the last ionic step), fermi_level, energy
+    (last free energy TOTEN, eV), n_electrons (NELECT), n_bands, spin_type.
+    Missing items are None.
+    """
+    path = Path(path)
+    if path.is_dir():
+        path = path / "OUTCAR"
+    text = path.read_text(errors="replace")
+    finished = "General timing" in text
+    out = {
+        "finished": finished,
+        "converged": finished and "EDIFF is reached" in text and "EDIFF was not reached" not in text,
+        "scf_steps": None, "fermi_level": None, "energy": None,
+        "n_electrons": None, "n_bands": None, "spin_type": None,
+    }
+    ispin, lncl, steps = 1, False, 0
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("E-fermi :"):
+            out["fermi_level"] = _safe_float(s.split()[2])
+        elif s.startswith("free  energy   TOTEN"):
+            out["energy"] = _safe_float(s.split()[4])
+        elif s.startswith("NELECT =") and out["n_electrons"] is None:
+            out["n_electrons"] = _safe_float(s.split()[2])
+        elif "NBANDS=" in s and out["n_bands"] is None:
+            out["n_bands"] = int(s.split("NBANDS=")[1].split()[0])
+        elif s.startswith("ISPIN  ="):
+            ispin = int(s.split()[2])
+        elif s.startswith("LNONCOLLINEAR ="):
+            lncl = s.split()[2] in ("T", ".TRUE.")
+        elif "Iteration" in s and s.startswith("-"):
+            m = re.search(r"Iteration\s+\d+\(\s*(\d+)\)", s)
+            if m:
+                steps = int(m.group(1))         # last ionic step's count wins
+    out["scf_steps"] = steps or None
+    out["spin_type"] = (SpinType.NONCOLLINEAR if lncl else
+                        SpinType.SPINPOLARIZED if ispin == 2 else SpinType.NONSPINPOLARIZED)
+    return out
+
+
+def scf(folder: str | Path) -> ElectronicStructure:
+    """
+    ElectronicStructure of a VASP run folder from OUTCAR + EIGENVAL (+ CONTCAR or
+    POSCAR for the structure), for runs whose vasprun.xml is not at hand.
+    `converged` and the OUTCAR flags are filled; `metadata["finished"]` says whether
+    the run ended. An unfinished run comes back without a band structure.
+    The band edges are an analysis: see d2d.analysers.band_edges.
+    """
+    folder = Path(folder)
+    info = read_outcar(folder / "OUTCAR")
+
+    struct = None
+    for name in ("CONTCAR", "POSCAR"):
+        f = folder / name
+        if f.is_file() and f.stat().st_size:
+            struct = structure(f)
+            if struct.cell is not None and struct.reciprocal_lattice is None:
+                struct.reciprocal_lattice = 2 * np.pi * np.linalg.inv(np.asarray(struct.cell)).T
+            break
+
+    bands = None
+    if info["finished"] and (folder / "EIGENVAL").is_file():
+        bands = read_eigenval(folder / "EIGENVAL")
+        bands.fermi_level = info["fermi_level"]
+
+    return ElectronicStructure(
+        structure=struct,
+        energy=info["energy"],
+        fermi_level=info["fermi_level"],
+        n_electrons=info["n_electrons"],
+        n_bands=bands.n_bands if bands is not None else info["n_bands"],
+        k_points=bands.n_kpoints if bands is not None else None,
+        spin_type=info["spin_type"],
+        converged=info["converged"],
+        band_structure=bands,
+        metadata={"source": str(folder), "code": "VASP", "files": "OUTCAR+EIGENVAL",
+                  "finished": info["finished"], "scf_steps": info["scf_steps"]},
+    )
