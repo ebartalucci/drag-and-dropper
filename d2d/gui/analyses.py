@@ -87,6 +87,7 @@ from ..figures import (  # noqa: F401
     draw_series,
     draw_spin_texture,
     draw_thermo,
+    draw_vdos,
     run_equilibration,
     run_snapshots,
 )
@@ -2135,6 +2136,95 @@ class OrientationPlotting(Options):
                 "title": self.title.text().strip() or None}
 
 
+class VdosProcessing(DynamicsProcessing):
+    """What the spectra are worked out from: the frames of every run alike."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent=parent)
+        self.start = QLineEdit()
+        self.start.setPlaceholderText("0")
+        self.start.setMaximumWidth(70)
+        self.start.setToolTip("ps cut off the start of every run, its "
+                              "equilibration")
+        self.smearing = QLineEdit()
+        self.smearing.setPlaceholderText("(none)")
+        self.smearing.setMaximumWidth(70)
+        self.smearing.setToolTip("Gaussian broadening of the spectra, cm⁻¹")
+        self.mass = QCheckBox("mass weighted")
+        self.mass.setChecked(True)
+        self.mass.setToolTip("weight each atom by its mass, as the kinetic "
+                             "energy does; every element then holds 3N of the "
+                             "states")
+        self.drift = QCheckBox("remove drift")
+        self.drift.setChecked(True)
+        self.drift.setToolTip("take out the velocity of the centre of mass")
+        layout = self.layout()
+        layout.takeAt(layout.count() - 1)          # the stretch, back at the end
+        for widget in (QLabel("skip (ps)"), self.start, QLabel("smearing"),
+                       self.smearing, self.mass, self.drift):
+            layout.addWidget(widget)
+        layout.addStretch(1)
+
+    def values(self) -> dict:
+        start = _number(self.start.text(), "the start")
+        return {**super().values(),
+                "start": start * 1000.0 if start else 0.0,
+                "smearing": _number(self.smearing.text(), "the smearing"),
+                "mass_weighted": self.mass.isChecked(),
+                "remove_drift": self.drift.isChecked()}
+
+
+class VdosPlotting(Options):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.kind = QComboBox()
+        self.kind.addItems(["spectrum", "autocorrelation"])
+        self.kind.setToolTip("the density of states, or the velocity "
+                             "autocorrelation it is the transform of")
+        self.elements = QLineEdit()
+        self.elements.setPlaceholderText("(every element)")
+        self.elements.setToolTip("elements with a panel of their own: Pb I")
+        self.total = QCheckBox("total")
+        self.total.setChecked(True)
+        self.total.setToolTip("a panel for the whole system, on top")
+        self.unit = QComboBox()
+        self.unit.addItems(["cm-1", "THz", "meV"])
+        self.x_from = QLineEdit()
+        self.x_from.setPlaceholderText("0")
+        self.x_from.setMaximumWidth(60)
+        self.x_to = QLineEdit()
+        self.x_to.setPlaceholderText("(all)")
+        self.x_to.setMaximumWidth(60)
+        self.x_to.setToolTip("highest frequency shown (in the unit), or "
+                             "longest lag (ps) for the autocorrelation")
+        self.labels = QLineEdit()
+        self.labels.setPlaceholderText("(run names)  AIMD, MACE, ...")
+        self.labels.setToolTip("legend names, comma-separated, in the order "
+                               "of the ticked runs; the first is the reference")
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("(title)")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.kind, QLabel("elements"), self.elements, self.total,
+                       self.unit, QLabel("from"), self.x_from, QLabel("to"),
+                       self.x_to, self.labels, self.title):
+            layout.addWidget(widget, 1 if widget in (self.elements, self.labels,
+                                                     self.title) else 0)
+
+    def values(self) -> dict:
+        low = _number(self.x_from.text(), "where the axis starts") or 0.0
+        high = _number(self.x_to.text(), "where the axis ends")
+        if high is not None and high <= low:
+            raise ValueError("the axis has to end after it starts")
+        return {"show": self.kind.currentText(),
+                "elements": self.elements.text().strip() or None,
+                "total": self.total.isChecked(),
+                "unit": self.unit.currentText(),
+                "xlim": (low, high) if (low or high) else None,
+                "labels": self.labels.text().strip(),
+                "title": self.title.text().strip() or None}
+
+
 # --- a series of runs ----------------------------------------------------------
 
 
@@ -2336,6 +2426,15 @@ ANALYSES = [
         processing=DynamicsProcessing,
         plotting=OrientationPlotting,
         run=draw_orientation,
+    ),
+    Analysis(
+        key="vdos",
+        label="Vibrational DOS (compare runs)",
+        structures=(Many(("trajectory",)),),
+        names=("runs",),
+        processing=VdosProcessing,
+        plotting=VdosPlotting,
+        run=draw_vdos,
     ),
     Analysis(
         key="series",

@@ -2,7 +2,7 @@
 Core component:
 Thermodynamics
 
-Author: Ettore Bartalucci
+Author: Ettore Bartalucci, Evan Vasey, Alice Piantavigna
 Affiliation: EPFL Lausanne
 
 Description:

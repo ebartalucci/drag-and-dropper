@@ -12,6 +12,7 @@ serves every code the parsers support::
     plot_alignment two runs put on one energy scale, and the levels that follow
     plot_framework the octahedra of a framework: distortion, tilt, links
     plot_msd, plot_rdf, plot_orientation   how the atoms of a run move
+    plot_vdos, plot_vacf  vibrational spectra of any number of runs, overlaid
     view_molecule  the general 3D view plot_charges and plot_orbital are uses of
 
 They are imported when they are asked for rather than here, so that the ones
@@ -41,6 +42,8 @@ _WHERE = {
     "plot_msd": "dynamics",
     "plot_rdf": "dynamics",
     "plot_orientation": "dynamics",
+    "plot_vdos": "vibrations",
+    "plot_vacf": "vibrations",
 }
 
 __all__ = sorted(_WHERE)

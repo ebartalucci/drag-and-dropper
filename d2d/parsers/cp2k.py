@@ -25,7 +25,7 @@ the '.cell' file, matched to the frames on the step.
 
 Core data structures, called through `parsers.parse`:
     thermodynamics  -- from the 'ener' file
-    trajectory      -- from the 'pos' file, and the 'cell' file when there is one
+    trajectory      -- from the 'pos' file, and the 'cell' and 'vel' files if any
     structure       -- one frame of the same
     atomic_orbitals -- from the 'wfn' restart, the 'ao' matrix print that names
                        its rows, and the structure file the run was done on
@@ -58,7 +58,7 @@ from .structures import read_structure, read_trajectory
 FILES = {
     "thermodynamics": {"ener": "*.ener"},
     "trajectory": {"pos": ("*-pos-*.xyz", "*-pos-*.pdb", "*-pos-*.dcd"),
-                   "cell": "*.cell"},
+                   "cell": "*.cell", "vel": "*-vel-*.xyz"},
     "structure": {"pos": ("*-pos-*.xyz", "*-pos-*.pdb", "*-pos-*.dcd"),
                   "cell": "*.cell"},
     "atomic_orbitals": {"wfn": "*-RESTART.wfn",
@@ -444,8 +444,10 @@ def thermodynamics(
 def trajectory(
     pos,
     cell=None,
+    vel=None,
     *,
     convert_units: bool = True,
+    vel_unit: str = "bohr/au_t",
     dedupe_restarts: bool = True,
     start: int = 0,
     stop: int | None = None,
@@ -463,6 +465,11 @@ def trajectory(
         The '.cell' file written by MOTION%PRINT%CELL. Optional: needed for an
         NPT run, whose box moves, and pointless for anything else. The frames
         it is matched to are the ones whose step it holds.
+    vel
+        The '-vel-1.xyz' written by MOTION%PRINT%VELOCITIES. Optional: what a
+        vibrational density of states is best computed from. Each frame gets
+        its velocities as `arrays['velocities']`, in Angstrom/fs, matched on
+        the MD step as the cell is.
 
     Options
     -------
@@ -470,9 +477,16 @@ def trajectory(
         Frames of the 'pos' file to read, which is how a run of thousands of
         frames is looked at without reading them all.
     dedupe_restarts
-        Applies to the '.cell' file, as in `read_cell`.
+        Drop the frames a restart printed twice, keeping the later copy, in
+        the trajectory as in the '.cell' file (see `read_cell`).
+    vel_unit
+        The unit the '-vel-1.xyz' is written in: CP2K's default is atomic
+        units, bohr per atomic unit of time; a run printing them with
+        UNIT angstrom*fs^-1 wants 'Angstrom/fs'.
     """
     run = read_trajectory(pos, start=start, stop=stop, step=step)
+    if dedupe_restarts:
+        _dedupe_frames(run)
 
     for frame in run:
         energy = frame.info.pop("E", None)
@@ -482,6 +496,9 @@ def trajectory(
 
     if cell is not None:
         _attach_cells(run, read_cell(cell, dedupe_restarts=dedupe_restarts), cell)
+
+    if vel is not None:
+        _attach_velocities(run, vel, vel_unit if convert_units else None)
 
     run.metadata.update(code="CP2K", pos=str(pos),
                         units="canonical" if convert_units else "native")
@@ -575,6 +592,51 @@ def atomic_orbitals(
         info={"n_electron": orbitals["n_electron"].tolist()},
         metadata=metadata,
     )
+
+
+def _dedupe_frames(run: Trajectory) -> None:
+    """
+    Keep one frame per MD step, the last one printed, as `_dedupe` does for
+    the tables: a restart re-appends the steps since its last dump, and the
+    later copy is the one the run continued from. Frames without a step are
+    left alone.
+    """
+    steps = [frame.info.get("step") for frame in run]
+    if None in steps or len(set(steps)) == len(steps):
+        return
+    last = {step: i for i, step in enumerate(steps)}
+    run.frames = [run.frames[i] for i in sorted(last.values(), key=lambda i: steps[i])]
+
+
+def _attach_velocities(run: Trajectory, path, unit: str | None) -> None:
+    """
+    Put the velocities of a '-vel-1.xyz' on the frames of a '-pos-1' file,
+    matched on the MD step, which both of them print. The xyz reader takes the
+    three columns for positions; they are velocities here, in `unit`.
+    """
+    by_step = {}
+    for frame in read_trajectory(path):
+        velocities = frame.positions
+        if unit:
+            velocities = convert(velocities, unit, "velocity")
+        by_step[frame.info.get("step")] = velocities
+
+    missing = []
+    for frame in run:
+        found = by_step.get(frame.info.get("step"))
+        if found is None or len(found) != frame.n_atoms:
+            missing.append(frame.info.get("step"))
+        else:
+            frame.set_array("velocities", found)
+
+    if missing:
+        warnings.warn(
+            f"{path} has no velocities for {len(missing)} of the {len(run)} "
+            f"frames read (step {missing[0]} is the first); they are left "
+            f"without.",
+            stacklevel=3,
+        )
+    run.metadata["vel"] = str(path)
 
 
 def _attach_cells(run: Trajectory, cells: dict, path) -> None:

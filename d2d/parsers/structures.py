@@ -265,7 +265,8 @@ def _xyz_column(rows, first: int, count: int, kind: str, path: Path, index: int)
 # --- .pdb -----------------------------------------------------------------
 
 # 'REMARK Step 530, E = -75.795', written above each frame of a CP2K .pdb
-_PDB_REMARK = re.compile(r"Step\s+(-?\d+)|E\s*=\s*(-?\d+\.?\d*(?:[eE][-+]?\d+)?)")
+_PDB_REMARK = re.compile(r"Step\s+(-?\d+)|\bE\s*=\s*(-?\d+\.?\d*(?:[eE][-+]?\d+)?)"
+                         r"|time\s*=\s*(-?\d*\.?\d+(?:[eE][-+]?\d+)?)")
 
 
 def read_pdb(path, start: int = 0, stop: int | None = None, step: int = 1) -> Trajectory:
@@ -462,13 +463,15 @@ def _pdb_bonds(bonds, n_atoms: int) -> np.ndarray | None:
 
 
 def _pdb_remark(line: str) -> dict:
-    """'Step' and 'E =' out of a REMARK line, when it carries them."""
+    """'Step', 'time =' (fs) and 'E =' out of a REMARK line, when it carries them."""
     info = {}
-    for step, energy in _PDB_REMARK.findall(line):
+    for step, energy, time in _PDB_REMARK.findall(line):
         if step:
             info["step"] = int(step)
         if energy:
             info["E"] = float(energy)
+        if time:
+            info["time"] = float(time)
     return info
 
 

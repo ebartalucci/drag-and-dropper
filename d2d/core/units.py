@@ -2,7 +2,7 @@
 Core component:
 Units
 
-Author: Ettore Bartalucci, Evan Vasey
+Author: Ettore Bartalucci, Evan Vasey, Alice Piantavigna
 Affiliation: EPFL Lausanne
 
 Description:
@@ -30,6 +30,7 @@ CANONICAL = {
     "length": "Angstrom",
     "volume": "Angstrom^3",
     "density": "g/cm^3",
+    "velocity": "Angstrom/fs",
 }
 
 # unit -> (dimension, factor onto the canonical unit of that dimension)
@@ -71,6 +72,15 @@ _UNITS = {
     # DENSITIES
     "g/cm^3": ("density", 1.0),
     "kg/m^3": ("density", 1.0e-3),
+    # VELOCITIES
+    "angstrom/fs": ("velocity", 1.0),
+    "a/fs": ("velocity", 1.0),
+    "angstrom/ps": ("velocity", 1.0e-3),
+    "a/ps": ("velocity", 1.0e-3),
+    "m/s": ("velocity", 1.0e-5),
+    # bohr per atomic unit of time (2.4188843265857e-2 fs): CP2K's default
+    "bohr/au_t": ("velocity", 0.529177210903 / 2.4188843265857e-2),
+    "bohr*au_t^-1": ("velocity", 0.529177210903 / 2.4188843265857e-2),
 }
 
 # FORCES, FREQUENCIES, and the property-specific units (dipoles, NMR,

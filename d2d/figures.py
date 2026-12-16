@@ -477,6 +477,72 @@ def draw_orientation(figure, runs, values) -> Outcome:
     return Outcome(summary=result.summary)
 
 
+def draw_vdos(figure, runs, values) -> Outcome:
+    """
+    Vibrational density of states of any number of runs, overlaid; the first
+    is the reference every other one is compared with.
+
+    runs: 'runs/00', 'runs/01', ... ; values: every, timestep, start (fs cut
+    off the start of each run), max_lag, mass_weighted, remove_drift,
+    smearing, show ('spectrum' or 'autocorrelation'), elements, total, unit,
+    xlim, labels, title.
+    """
+    from .analysers.dynamics import _time
+    from .analysers.vibrations import overlap, vdos
+    from .plotters.vibrations import plot_vacf, plot_vdos
+
+    members = [run for key, run in sorted(runs.items()) if key.startswith("runs/")]
+    if not members:
+        raise ValueError("tick at least one run")
+    labels = [t.strip() for t in (values.get("labels") or "").split(",") if t.strip()]
+    every = max(1, int(values.get("every") or 1))
+    timestep = values.get("timestep")
+    start = float(values.get("start") or 0.0)
+
+    spectra = []
+    for i, run in enumerate(members):
+        data = run.data
+        if start:
+            time, unit = _time(data, timestep)
+            if unit != "fs":
+                raise ValueError(f"{run.name}: its frames carry no time, so the "
+                                 f"start cannot be cut: give the frame time")
+            data = data[int(np.searchsorted(time, start)):]
+        spectra.append(vdos(
+            data[::every], timestep=timestep * every if timestep else None,
+            mass_weighted=values.get("mass_weighted", True),
+            max_lag=values.get("max_lag", 0.5),
+            smearing=values.get("smearing") or None,
+            remove_drift=values.get("remove_drift", True),
+            label=labels[i] if i < len(labels) else run.name,
+        ))
+
+    common = dict(figure=figure, title=values.get("title"),
+                  elements=values.get("elements") or None,
+                  total=values.get("total", True), xlim=values.get("xlim"))
+    if values.get("show") == "autocorrelation":
+        plot_vacf(spectra, **common)
+    else:
+        plot_vdos(spectra, unit=values.get("unit", "cm-1"), **common)
+
+    lines = []
+    for s in spectra:
+        m = s.metadata
+        lines.append(f"{s.label}: {m['n_frames']} frames of {m['timestep']:g} fs, "
+                     f"{m['method']}, resolution {m['resolution']:.1f} cm⁻¹, "
+                     f"up to {m['nyquist']:.0f} cm⁻¹")
+    if len(spectra) > 1:
+        ref = spectra[0]
+        for s in spectra[1:]:
+            shared = ["total", *[e for e in s.elements if e in ref.elements]]
+            lines.append(f"overlap of {s.label} with {ref.label}: " + ", ".join(
+                f"{name} {overlap(ref, s, name):.3f}" for name in shared))
+    if len({s.metadata["method"] for s in spectra}) > 1:
+        lines.append("careful: some runs have velocities and others finite "
+                     "differences, which damp the fastest modes")
+    return Outcome(summary="\n".join(lines))
+
+
 def draw_series(figure, runs, values) -> Outcome:
     """
     One value per run of a series against what was varied.
@@ -538,6 +604,7 @@ FIGURES = {
     "rdf": draw_rdf,
     "orientation": draw_orientation,
     "series": draw_series,
+    "vdos": draw_vdos,
 }
 
 

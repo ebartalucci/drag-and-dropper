@@ -2,7 +2,7 @@
 Core component: 
 Electronic
 
-Author: Ettore Bartalucci, Evan Vasey
+Author: Ettore Bartalucci, Evan Vasey, Alice Piantavigna
 Affiliation: EPFL Lausanne
 
 Description:
@@ -49,7 +49,6 @@ class ElectronicStructure:
     properties: dict = field(default_factory=dict) # additional properties to catch on the fly
     metadata: dict = field(default_factory=dict) # additional metadata, e.g.functional, basis set ecc
 
-    # here some code
 
 class SpinType(Enum):
     NONSPINPOLARIZED = auto()
@@ -71,7 +70,7 @@ class ChiralDescriptors:
     delta_beta_in: float | None = None           # the same on beta projected in the layer plane
     delta_beta_out: float | None = None          # the same on beta projected out of it
     delta_beta_static: float | None = None       # Delta beta of the run-averaged angles (no thermal floor)
-    #....
+    #.... future implementation
 
     metadata: dict = field(default_factory=dict) # additional metadata
 

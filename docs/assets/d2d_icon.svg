@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>d2d (drag-and-dropper)</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="75%">
+      <stop offset="0" stop-color="#1D2E52"/>
+      <stop offset="1" stop-color="#101A31"/>
+    </radialGradient>
+    <clipPath id="tile"><rect width="256" height="256" rx="52" ry="52"/></clipPath>
+    <linearGradient id="arrow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFC857"/>
+      <stop offset="1" stop-color="#F28C00"/>
+    </linearGradient>
+    <linearGradient id="fTL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#B4FAEE"/>
+      <stop offset="1" stop-color="#6FE3D3"/>
+    </linearGradient>
+    <linearGradient id="fTR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#45D6C6"/>
+      <stop offset="1" stop-color="#24AFA2"/>
+    </linearGradient>
+    <linearGradient id="fBL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#21A698"/>
+      <stop offset="1" stop-color="#147A71"/>
+    </linearGradient>
+    <linearGradient id="fBR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#127369"/>
+      <stop offset="1" stop-color="#0A524C"/>
+    </linearGradient>
+    <radialGradient id="atom" cx="38%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#B9D9E2"/>
+    </radialGradient>
+    <radialGradient id="bsite" cx="38%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#FFD98A"/>
+      <stop offset="1" stop-color="#F28C00"/>
+    </radialGradient>
+    <radialGradient id="shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#05091A" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#05091A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#FFC857" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFC857" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- background tile -->
+  <rect width="256" height="256" rx="52" ry="52" fill="url(#bg)"/>
+
+  <!-- faint corner-sharing lattice (hint of perovskite network) -->
+  <g clip-path="url(#tile)" fill="none" stroke="#2EC4B6" stroke-opacity="0.13"
+     stroke-width="3" stroke-linejoin="round">
+    <path d="M0 29 L64 93 L0 157 Z M256 29 L192 93 L256 157 Z
+             M64 93 L128 29 L192 93 M64 221 L128 285 L192 221
+             M0 157 L64 221 L0 285 M256 157 L192 221 L256 285
+             M64 -35 L128 29 M192 -35 L128 29"/>
+  </g>
+
+  <!-- shadow under octahedron -->
+  <ellipse cx="128" cy="236" rx="70" ry="10" fill="url(#shadow)"/>
+
+  <!-- octahedron: back faces (seen through the translucent front-right face) -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="128,92 55,150 155,136 201,166 128,224" fill="#0B3A46"/>
+    <g stroke="#3FD3C3" stroke-opacity="0.55" stroke-width="3" fill="none">
+      <path d="M128,92 L155,136 L128,224 M55,150 L155,136 L201,166"/>
+    </g>
+    <!-- back X atom -->
+    <circle cx="155" cy="136" r="7.5" fill="url(#atom)" stroke="#14213D" stroke-width="3"/>
+    <!-- B-site cation at the centre -->
+    <circle cx="128" cy="158" r="9" fill="url(#bsite)" stroke="#14213D" stroke-width="3"/>
+  </g>
+
+  <!-- octahedron: front faces -->
+  <g stroke="#14213D" stroke-width="4.5" stroke-linejoin="round">
+    <polygon points="128,92 55,150 101,180" fill="url(#fTL)"/>
+    <polygon points="128,92 101,180 201,166" fill="url(#fTR)" fill-opacity="0.5"/>
+    <polygon points="55,150 101,180 128,224" fill="url(#fBL)"/>
+    <polygon points="101,180 201,166 128,224" fill="url(#fBR)"/>
+  </g>
+
+  <!-- impact glow + ring at the landing vertex -->
+  <ellipse cx="128" cy="92" rx="36" ry="14" fill="url(#glow)"/>
+  <ellipse cx="128" cy="94" rx="28" ry="8" fill="none" stroke="#FFC857"
+           stroke-width="3.5" stroke-opacity="0.85"/>
+
+  <!-- front X atoms (larger = closer), with highlight dots -->
+  <g stroke="#14213D" stroke-width="3.5" fill="url(#atom)">
+    <circle cx="55"  cy="150" r="10"/>
+    <circle cx="201" cy="166" r="10.5"/>
+    <circle cx="128" cy="224" r="10"/>
+    <circle cx="101" cy="180" r="12.5"/>
+    <circle cx="128" cy="92"  r="10.5"/>
+  </g>
+  <g fill="#FFFFFF">
+    <circle cx="52"  cy="147" r="3"/>
+    <circle cx="198" cy="163" r="3"/>
+    <circle cx="125" cy="221" r="3"/>
+    <circle cx="97" cy="176" r="3.6"/>
+    <circle cx="125" cy="89"  r="3"/>
+  </g>
+
+  <!-- motion trail -->
+  <g stroke="#FFC857" stroke-width="5" stroke-linecap="round" fill="none">
+    <path d="M99 22 V36" stroke-opacity="0.5"/>
+    <path d="M157 22 V36" stroke-opacity="0.5"/>
+  </g>
+
+  <!-- drop arrow, tip landing on the top atom -->
+  <path d="M115 16 H141 V46 H164 L128 82 L92 46 H115 Z"
+        fill="url(#arrow)" stroke="#14213D" stroke-width="4" stroke-linejoin="round"/>
+</svg>

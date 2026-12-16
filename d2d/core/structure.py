@@ -2,7 +2,7 @@
 Core component:
 Structure
 
-Author: Ettore Bartalucci, Evan Vasey
+Author: Ettore Bartalucci, Evan Vasey, Alice Piantavigna
 Affiliation: EPFL Lausanne
 
 Description:
