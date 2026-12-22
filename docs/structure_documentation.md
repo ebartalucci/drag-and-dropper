@@ -728,7 +728,7 @@ Working from a terminal is unchanged (`scripts/plot_thermo.py`).
 Needs PyQt5 and matplotlib: `pip install 'd2d[gui]'`.
 
 ### Tabs
-Three: **Lab deck**, **Analysis**, **Inputs**.
+Two: **Lab deck** and **Analysis**.
 
 #### Lab deck
 Every project on one screen, and what each of them is waiting for. Along the
@@ -767,7 +767,7 @@ that appears only for a project that is in more than one, a tree of that
 folder's subfolders — one folder per run is the usual way to work, and
 clicking one reads that folder rather than the whole project — and what that
 folder holds. With no project chosen the tree is
-rooted at the folder the window was started in, as the Inputs tab roots it,
+rooted at the folder the window was started in,
 and stays there while its subfolders are worked in; `Whole project` goes back
 to the top of it. Runs already read and runs the folder merely looks
 like it holds are one list, the second marked `⟨read⟩`; double-clicking one
@@ -833,8 +833,8 @@ point the script at where it is. From a script, `d2d.reproduce.write_bundle`
 does the same.
 
 Keys: `Ctrl+R` (or `Ctrl+Return`) runs the panel the cursor is in, `Run all`
-or `Ctrl+Shift+R` every panel on the grid, `Ctrl+1/2/3` go to the Lab deck,
-Analysis and Inputs tabs. A run menu with nothing to offer says so beside it.
+or `Ctrl+Shift+R` every panel on the grid, `Ctrl+1/2` go to the Lab deck
+and Analysis tabs. A run menu with nothing to offer says so beside it.
 The window is drawn with one style sheet (`d2d/gui/style.py`, the Lab deck's
 palette); a panel's rows take the height of the analysis shown, not of the
 tallest one.
@@ -873,116 +873,6 @@ What the analyses are:
 * *Orbital levels*: the eigenvalue diagram of the same calculation, the
   orbital chosen above marked in red — so the two sit side by side and the
   diagram is how one picks the next orbital to look at.
-
-#### Inputs
-The deck a run is given, and the runs made out of it — the other end of the
-window from Analysis. The deck is called the **main template** everywhere the
-window says it out loud; below the surface, and in the rest of these notes, it
-is still the deck. It is opened by clicking an input file in the project tree,
-which then holds it in bold and marks it *← main template*, and its name is
-said again at the top of the tab. Replacing it — another file clicked, *New
-template*, or a change of code — is asked about first, and the question says
-what goes with it: the runs previewed off it and whatever was typed into them,
-while the launch script, the files added by hand and what varies all stay. The
-first one opened is not asked about, because nothing is being given up yet.
-The files it includes are followed, and the form under it is
-`inputs.series.plan`:
-what the runs are (a recipe), where they start (a run that has finished), what
-is different between them (a series), and what queues them (a launch script).
-Nothing is written until *Write runs*, and what is written is the whole run
-folder — the deck, its includes, its system and its launcher — so a run stands
-on its own wherever it is moved to. *Send to cluster…* is the step after, and
-it does not need the runs to have been written in this session: with nothing
-written it asks which folder, and every folder inside the one chosen is a run
-(a folder with none inside it is a single run, sent as itself). Which of them
-go up is ticked in the send window and the launch script is named there, so a
-batch written last week and never sent — an expired key, a machine down — goes
-up by pointing at it.
-
-A file of a preview can be typed into, because it is not on the disk yet: it
-is text the tab is holding, so changing it changes what will be written and
-never the file it was read out of. *Apply to every run* is how the partition
-in forty launchers is changed once, each folder still getting its own job name.
-
-**Lines a copy should not keep.** A deck and a launcher written for one folder
-carry a little of that folder with them, and under the launch script is a
-button per such line — `codes.Code.fixes`, so a code with none shows none. For
-CP2K there are two. *Comment out fill_template*: the launcher seds its template
-into the deck it runs (`energy.inp` → `energy_run.inp`), and a folder made here
-already holds the finished deck, so the call would overwrite what was made and
-stop the job on a template that was never copied in. *Comment out
-`&EXT_RESTART`*: the deck carries a run on off the `.restart` the last one
-wrote, and a new run out of the same deck is not that run — restarting one is a
-job for the folder it is already in. The wavefunction restart is left alone,
-being a different thing: picking the density up saves the SCF and says nothing
-about where the geometry came from. The buttons stay pressed, because the runs
-are worked out again from the form on every *Preview*, and the lines are
-commented rather than cut so that what was turned off can be read — and turned
-back on — in the folder it lands in.
-
-**Three codes, one tab.** *Code* at the top says whose deck is open — CP2K,
-LAMMPS or GROMACS — and it is set by clicking a deck rather than chosen first:
-a `lammps.in` clicked while the tab is on CP2K switches the tab and opens. The
-three are one tab because they are one pipeline; only the ends differ, and the
-ends live on a `Code` in `d2d/inputs/codes.py` rather than in branches in the
-window:
-
-| | CP2K | LAMMPS | GROMACS |
-|---|---|---|---|
-| the deck | `inputs/cp2k.py` — a tree, `FORCE_EVAL/DFT/SCF/EPS_SCF` | `inputs/lammps.py` — a list, `fix[2]`, `variable[temp]`, `pair_coeff[1 1]` | `inputs/gromacs.py` — `name = value`, `ref_t`, `nsteps` |
-| its files | `*.inp`, `*.inc`, `*.restart` | `lammps.in`, `in.setup`, `*.lmp` | `*.mdp` |
-| variables | `@SET` | `variable`; the free ones are the launcher's `-var`, and are read out of it | `define` flags, and the placeholders a templated file waits on |
-| recipes | `inputs/derive.py` — run type, and the `&MOTION` it moves by | `inputs/lammps_derive.py` — swap an included block | `inputs/gromacs_derive.py` — the integrator, and the parameters merged in with it |
-| a run starts | `inputs/continuation.py` — a frame, written as an `.xyz` | `inputs/lammps_continuation.py` — the data file the last run wrote, whole | `inputs/gromacs_continuation.py` — the `.gro` it ended on, and the `.cpt` beside it |
-| saved blocks | `<project>/motion`, `~/.d2d/motion` | `<project>/lammps`, `~/.d2d/lammps` | `<project>/gromacs`, `~/.d2d/gromacs` |
-| lines a copy drops | the launcher's `fill_template` calls; `&EXT_RESTART` | — | — |
-
-Two of the three carry a run on with a file rather than a frame, for the same
-reason each time. A LAMMPS data file is the whole system — atom types,
-charges, bonds, box — and a frame of a `.dcd` holds none of that; a GROMACS
-`.cpt` is the velocities, the thermostat and the step count, and nothing else
-carries those. So what a finished run wrote is taken as it stands, and nothing
-is converted or guessed.
-
-**A LAMMPS script is half a script**, and the other half is the launch script
-beside it: `read_data ${myfile}` here, `myfile=system_alpha.data` and `lmp -in
-lammps.in -var myfile $myfile` there. So the launcher on the form is read as
-well as copied — `inputs/launch.py` for the shell of it (what it assigns, what
-it runs, comments and continuations dealt with) and
-`lammps_derive.launcher_variables` for what those lines mean to a script — and
-the variables panel shows `myfile = system_alpha.data   (from run_lmp.sh)`
-instead of a `?` whose answer the window has already read. A commented-out
-`mpirun` line is not a run that was done and is not read; a value only the
-queue knows (`-var temp $TEMP`) is left open rather than invented.
-
-The same reading catches the one way varying a LAMMPS variable quietly does
-nothing: `-var temp 100` on the command line beats the `variable temp` in the
-script, so a temperature ladder written against a variable the launcher also
-passes would run every folder at 100 K. Where the deck and the launcher
-disagree the run says so before anything is written. Nothing in the launcher
-is rewritten — somebody's run script is theirs — it is a note, and the fix
-(change it there too, or take that variable off the line) is in it.
-
-GROMACS is also the one whose deck names no system: `grompp -f md.mdp -c
-npt.gro -p topol.top` does, in somebody's launch script. So its
-`PATHS['coord_file']` is empty, the *Read by* row is not shown, a continuation
-copies the structure in and names the `grompp` line that has to pick it up,
-and a series over the system is a file axis with no key at all (`@file =
-a.gro, b.gro`). For the same reason a `.top` added under *What goes in every
-run folder* brings the `.itp`s it `#include`s along — but only the ones beside
-it, never GROMACS' own `amber99sb.ff/forcefield.itp`, which lives in its share
-directory wherever the run happens.
-
-None of the readers validates or knows any keywords, which is what lets a deck
-written for another release, half-filled by somebody's launcher, or split
-across included files be read at all. Every line keeps the text it came in as,
-so reading a deck and writing it out gives the same bytes and changing a
-temperature leaves the diff at one line.
-
-**Adding a code** is a reader with the same handful of methods (`read`,
-`find`, `get`/`set`, `add`, `remove`, `variables`, `set_variable`,
-`free_variables`, `write`), its recipes, how one of its runs is carried on,
-and one entry in `inputs/codes.py`. The window needs no change.
 
 Tabs and panels are built once and kept, so switching between them changes
 nothing: projects, paths typed, runs read and plots drawn are still there.

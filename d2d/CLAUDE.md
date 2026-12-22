@@ -1,6 +1,6 @@
 
 # Project Guidelines
-The goal of this code is to have an easy way to read, process, plot and generate inputs for different computational chemistry softwares. It also adds convenient options for computational chemistry projects in general like syncing data from clusters locallly or sending to clusters the newly generated inputs. 
+The goal of this code is to have an easy way to read, process and plot the outputs of different computational chemistry softwares, and to write training sets for machine-learned potentials (MACE, DeePMD). It also adds convenient options for computational chemistry projects in general like syncing data from and to clusters. Input-file generation was removed (Dec 2026); other projects should import from `d2d.api` only. 
 
 
 ## Code Style & Architecture

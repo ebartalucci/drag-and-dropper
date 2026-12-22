@@ -20,7 +20,6 @@ what to do when the run has grown since it was saved.
 """
 from __future__ import annotations
 
-from pathlib import Path
 
 from ..analysers.equilibration import equilibration
 

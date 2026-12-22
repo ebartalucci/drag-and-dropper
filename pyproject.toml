@@ -17,9 +17,10 @@ viz-interactive = ["plotly>=5.20", "kaleido>=0.2.1"]
 # the window is optional: nothing in d2d imports Qt except d2d.gui
 # PyQtWebEngine is what shows a 3D view in the window rather than in a browser
 gui    = ["PyQt5>=5.15", "PyQtWebEngine>=5.15", "matplotlib>=3.7"]
-extra  = ["scipy>=1.11", "pandas>=2.0"]
+ase    = ["ase>=3.22"]           # parse("ase", ...): .traj, LAMMPS dumps, ...
+gromacs = ["pyedr"]              # GROMACS .edr energies
 dev    = ["pytest", "ruff", "mypy"]
-all    = ["d2d[viz,viz-interactive,gui,extra,dev]"]
+all    = ["d2d[viz,viz-interactive,gui,ase,gromacs,dev]"]
 
 [project.scripts]
 d2d-gui = "d2d.gui:main"

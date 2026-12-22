@@ -17,6 +17,8 @@ the right thing in a long-lived GUI that draws over and over::
 Colours of the data itself stay with each plotter (a band's line, a DOS fill);
 this is only the frame around them.
 """
+from __future__ import annotations
+
 
 PLOT_STYLE = {
     "figure.facecolor": "white",
