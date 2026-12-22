@@ -1,16 +1,15 @@
 """
-The window: three tabs over one Session.
+The window: two tabs over one Session.
 
     Lab deck   every project, and what each of them is waiting for
     Analysis   the projects on the left, what one makes of their runs on the
                right
-    Inputs     the deck a run is given, and the next run made out of it
 
 The tabs are built once and kept by the QTabWidget, so leaving a tab and
 coming back finds the projects, the runs read and the plots drawn still there.
 Nothing is rebuilt on a tab change.
 
-Ctrl+1, Ctrl+2 and Ctrl+3 go to the tabs; the title bar names the project
+Ctrl+1 and Ctrl+2 go to the tabs; the title bar names the project
 being worked on, so a window among several says which one it is.
 """
 from __future__ import annotations
@@ -23,7 +22,6 @@ from PyQt5.QtWidgets import QApplication, QMainWindow, QShortcut, QTabWidget
 from . import web
 from .style import SHEET
 from .analysis_tab import AnalysisTab
-from .inputs_tab import InputsTab
 from .lab_deck_tab import LabDeckTab
 from .session import Session
 
@@ -38,7 +36,6 @@ class MainWindow(QMainWindow):
         tabs.setDocumentMode(True)
         tabs.addTab(LabDeckTab(session), "Lab deck")
         tabs.addTab(AnalysisTab(session), "Analysis")
-        tabs.addTab(InputsTab(session), "Inputs")
         for index in range(tabs.count()):
             tabs.setTabToolTip(index, f"Ctrl+{index + 1}")
             QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self,
