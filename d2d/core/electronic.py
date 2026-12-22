@@ -118,7 +118,7 @@ class BandStructure:
         )
 
 
-    def build_kpath(self, recip_lattice: np.ndarray) -> tuple[np.ndarray, list[int]]:
+    def build_kpath(self, recip_lattice: np.ndarray) -> np.ndarray:
         """
         Select zero-weight k-points and compute their cumulative Cartesian distance
         along the path.
@@ -130,10 +130,13 @@ class BandStructure:
 
         Returns
         -------
-        mask       : boolean array over all k-points
-        seg_breaks : list of k-path indices that start a new segment (jump in path)
+        mask : boolean array over all k-points. The k-path indices that start a
+               new segment are kept in `self.segment_breaks`.
         """
-        mask = self.weights == 0.0
+        if self.weights is None:
+            mask = np.zeros(len(self.k_points), dtype=bool)
+        else:
+            mask = np.asarray(self.weights) == 0.0
         if not np.any(mask):
             # No zero-weight kpoints → assume all are band-structure kpoints
             log.warning("No zero-weight k-points found; using all k-points.")
@@ -145,13 +148,25 @@ class BandStructure:
         dists = np.zeros(len(kpts_cart))
         seg_breaks = [0]
 
+        steps = np.linalg.norm(np.diff(kpts_cart, axis=0), axis=1)
+        moving = steps[steps > 1e-8]
+        # a jump: far longer than the spacing of the points along a segment.
+        # A line-mode path ends a segment at X and starts the next at U, and
+        # the X->U step is a segment long while the points along it are a
+        # segment/(N-1) apart, so 5x the typical spacing tells them apart for
+        # any path of more than ~6 points a segment.
+        jump = 5.0 * float(np.median(moving)) if len(moving) else np.inf
+
         for i in range(1, len(kpts_cart)):
-            step = np.linalg.norm(kpts_cart[i] - kpts_cart[i - 1])
-            dists[i] = dists[i - 1] + step
-            # A segment break occurs when the step is much larger than typical,
-            # or zero (same point repeated = line-mode boundary)
-            if step < 1e-8:
+            step = steps[i - 1]
+            # A segment starts where a point is repeated (line-mode boundary,
+            # no distance added) or where the path jumps (X|U, no distance
+            # added either: nothing lies between the two)
+            if step < 1e-8 or step > jump:
                 seg_breaks.append(i)
+                dists[i] = dists[i - 1]
+            else:
+                dists[i] = dists[i - 1] + step
 
         self.k_distances = dists   # store on self
         self.segment_breaks = seg_breaks # store on self for later use in plotting
@@ -183,7 +198,11 @@ class BandStructure:
                 li   = global_to_local[gi]
                 dist = kpath_dist[li]
                 if dist in raw:
-                    raw[dist] = raw[dist] + "|" + lbl
+                    # the end of one segment and the start of the next: one
+                    # label when they are the same point, 'X|U' when the
+                    # path jumps there
+                    if lbl not in raw[dist].split("|"):
+                        raw[dist] = raw[dist] + "|" + lbl
                 else:
                     raw[dist] = lbl
 

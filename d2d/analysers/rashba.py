@@ -121,10 +121,11 @@ def _arm_indices(kdist, hs, toward, window, segment_breaks):
         if abs(kdist[i] - kdist[hs]) > window:
             break
         idxs.append(i)
-        j = i + sign
-        if j in breaks:            # a break starts a new k-path direction
+        # a break starts a new k-path direction: going forward, stop before
+        # stepping onto one; going backward, stop on leaving one
+        if (sign > 0 and i + 1 in breaks) or (sign < 0 and i in breaks):
             break
-        i = j
+        i += sign
     return sorted(idxs)
 
 
@@ -180,7 +181,18 @@ def rashba_split(bands: BandStructure, band_indices, hs_kindex: int,
         band_indices = (int(band_indices),)
 
     kdist = _k_axis(bands)
-    idxs = _arm_indices(kdist, hs_kindex, toward_kindex, window, bands.segment_breaks)
+    on_path = (np.flatnonzero(np.asarray(bands.path_mask))
+               if bands.path_mask is not None else np.arange(len(kdist)))
+    start = hs_kindex
+    breaks = set(bands.segment_breaks or [])
+    if toward_kindex < hs_kindex and hs_kindex in breaks and hs_kindex > 0:
+        # the HS point opens a segment and the cut goes back: when the point
+        # before it is the same k-point (a line-mode corner, written twice),
+        # the backward arm runs from there, along the segment that ends here
+        points = np.asarray(bands.k_points)[on_path]
+        if np.allclose(points[hs_kindex], points[hs_kindex - 1], atol=1e-6):
+            start = hs_kindex - 1
+    idxs = _arm_indices(kdist, start, toward_kindex, window, bands.segment_breaks)
     if len(idxs) < 3:
         raise ValueError(
             f"only {len(idxs)} k-point(s) within window={window} 1/A of "
@@ -207,7 +219,13 @@ def rashba_split(bands: BandStructure, band_indices, hs_kindex: int,
                     E_cross=float(eig[spin, hs_kindex, bi]))
         for bi in band_indices
     ]
-    label = bands.k_labels.get(hs_kindex) if bands.k_labels else None
+    # k_labels are keyed by the run's own k-point index, the fit by the
+    # index along the path; they differ in a hybrid run, whose path follows
+    # the weighted mesh
+    label = None
+    if bands.k_labels:
+        label = (bands.k_labels.get(int(on_path[hs_kindex]))
+                 or bands.k_labels.get(int(on_path[start])))
     E_cross = float(np.mean([eig[spin, hs_kindex, bi] for bi in band_indices]))
     return RashbaFit(hs_kindex, label, toward_kindex, float(window), E_cross, branches)
 

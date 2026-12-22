@@ -85,7 +85,7 @@ def read_bands(path: str | Path) -> ElectronicStructure:
 
     recip_lattice  = _parse_recip_lattice(root)
     kpoints, weights = _parse_kpoints(root)
-    k_labels       = _parse_labels(root, kpoints)
+    k_labels       = _parse_labels(root, kpoints, weights, path.parent)
     efermi         = _parse_efermi(root)
     eigenvalues    = _parse_eigenvalues(root)   # shape (Nspin, Nk, Nbands)
     spin_type      = _parse_spin_type(root)
@@ -253,7 +253,14 @@ def _safe_float(token: str) -> float:
 
 
 def _parse_recip_lattice(root) -> np.ndarray:
-    """Extract reciprocal lattice vectors from finalpos block."""
+    """
+    Reciprocal lattice vectors (rows, 1/Angstrom, with the 2*pi) of finalpos.
+
+    vasprun.xml's 'rec_basis' is the crystallographer's reciprocal basis,
+    a_i . b_j = delta_ij, without the 2*pi; d2d's k-axes carry it everywhere
+    (CP2K bands, EIGENVAL, `_reciprocal` in cp2k_electronic), so it is put
+    back here. Rashba alpha, k0 and m* depend on it.
+    """
 
     recip_lattice = None
     for struct in root.iter("structure"):
@@ -279,8 +286,8 @@ def _parse_recip_lattice(root) -> np.ndarray:
             if vecs:
                 recip_lattice = np.array(vecs)
                 break
-    
-    return recip_lattice
+
+    return None if recip_lattice is None else 2 * np.pi * recip_lattice
 
 
 def _parse_kpoints(root) -> tuple[np.ndarray, np.ndarray]:
@@ -303,27 +310,92 @@ def _parse_kpoints(root) -> tuple[np.ndarray, np.ndarray]:
     return kpoints_frac, weights
 
 
-def _parse_labels(root, kpoints) -> dict[int, str]:
-    """Extract high-symmetry labels, matched to kpoint indices."""
-    labels = []   # list of (k_index, label_string)
-    for kptsblock in root.iter("kpoints"):
-        gen = kptsblock.find("generation")
-        if gen is not None:
-            # line-mode KPOINTS stores pairs of points; labels alternate
-            pts_el = gen.findall("v")
-            lbl_el = gen.findall("c")
-            # pts_el are the actual listed k-points (not the interpolated ones)
-            # We match them to indices in kpoints_frac
-            for i, (pt_el, lbl_el_i) in enumerate(zip(pts_el, lbl_el)):
-                coord = np.array(_text_to_floats(pt_el.text))
-                label = lbl_el_i.text.strip() if lbl_el_i.text else f"K{i}"
-                # find closest k-point index
-                diffs = np.linalg.norm(kpoints - coord, axis=1)
-                idx   = int(np.argmin(diffs))
-                labels.append((idx, label))
-        break
+_GAMMA = {"g", "gamma", "\\gamma", "γ", "Γ", "gm", "gam"}
 
-    return dict(labels)   # {k_index: label_string}
+
+def _parse_labels(root, kpoints, weights=None, folder=None) -> dict[int, str]:
+    """
+    High-symmetry labels, {global k-point index: label}, or {} when unknown.
+
+    vasprun.xml does not keep the labels of a line-mode path, only its
+    corner points; the labels are in the KPOINTS the run read ('0 0 0 ! G' or
+    '0 0 0 1 GAMMA'). That file, next to vasprun.xml in `folder`, is read
+    and its segments laid onto the band-structure k-points: N per segment,
+    a segment's first and last point being its two labelled corners. When
+    the count or (for a reciprocal path) the coordinates do not match the
+    run's k-points, no label is given rather than a wrong one.
+    """
+    if folder is None:
+        return {}
+    path = Path(folder) / "KPOINTS"
+    try:
+        spec = read_kpoints_path(path) if path.is_file() else None
+    except (OSError, ValueError):
+        spec = None
+    if spec is None:
+        return {}
+    per_segment, reciprocal, corners = spec
+
+    weights = None if weights is None else np.asarray(weights)
+    if weights is not None and np.any(weights == 0.0):
+        band_points = np.flatnonzero(weights == 0.0)      # hybrid run: the path
+    else:
+        band_points = np.arange(len(kpoints))
+    n_segments = len(corners) // 2
+    if len(band_points) != n_segments * per_segment:
+        return {}
+
+    labels = {}
+    for segment in range(n_segments):
+        for (coord, label), local in ((corners[2 * segment], segment * per_segment),
+                                      (corners[2 * segment + 1],
+                                       (segment + 1) * per_segment - 1)):
+            index = int(band_points[local])
+            if reciprocal and not np.allclose(kpoints[index], coord, atol=1e-4):
+                return {}
+            labels[index] = label
+    return labels
+
+
+def read_kpoints_path(path):
+    """
+    A line-mode KPOINTS: (points per segment, reciprocal?, [(coord, label)]),
+    the corners in file order, two per segment. None for any other KPOINTS.
+    """
+    lines = Path(path).read_text().splitlines()
+    if len(lines) < 5 or not lines[2].strip().lower().startswith("l"):
+        return None
+    per_segment = int(lines[1].split()[0])
+    reciprocal = lines[3].strip().lower().startswith("r")
+
+    corners = []
+    for line in lines[4:]:
+        text, _, comment = line.partition("!")
+        words = text.split()
+        if len(words) < 3:
+            continue
+        coord = np.array([float(w) for w in words[:3]])
+        label = comment.strip()
+        if not label:
+            extra = [w for w in words[3:] if _safe_label(w)]
+            label = extra[-1] if extra else ""
+        corners.append((coord, _nice_label(label)))
+    if not corners or len(corners) % 2:
+        raise ValueError(f"{path}: a line-mode path has two corners per segment")
+    return per_segment, reciprocal, corners
+
+
+def _safe_label(word: str) -> bool:
+    try:
+        float(word)
+        return False
+    except ValueError:
+        return True
+
+
+def _nice_label(label: str) -> str:
+    label = label.strip()
+    return "Γ" if label.lower() in _GAMMA else label
 
 
 def _parse_efermi(root) -> float:
@@ -343,7 +415,7 @@ def _parse_eigenvalues(root) -> np.ndarray:
     eigenvalues_dn = None
 
     for calc in root.iter("calculation"):
-        for eig_block in calc.iter("eigenvalues"):
+        for eig_block in calc.findall("eigenvalues"):
             arr = eig_block.find("array")
             if arr is None:
                 continue
@@ -369,7 +441,9 @@ def _parse_eigenvalues(root) -> np.ndarray:
             if len(all_spins) >= 2:
                 eigenvalues_dn = all_spins[1]
             break
-        break   # only first <calculation>
+        # no break: every <calculation> is read and the last one holding
+        # eigenvalues wins, so a relaxation's bands belong to the final
+        # geometry - the one the energy and the structure are taken from
 
     if eigenvalues_up is None:
         raise RuntimeError("Could not parse eigenvalues from vasprun.xml")
@@ -461,11 +535,14 @@ def _parse_converged(root) -> bool:
 
 
 def _find_dos_block(root):
-    """Locate the <dos> block (total + optional partial DOS) in <calculation>."""
+    """The <dos> block (total + optional partial DOS) of the last ionic step having one."""
+    found = None
     for calc in root.iter("calculation"):
         dos_block = calc.find("dos")
         if dos_block is not None:
-            return dos_block
+            found = dos_block
+    if found is not None:
+        return found
     raise RuntimeError(
         "No <dos> block found in vasprun.xml - rerun VASP with ICHARG/NEDOS set "
         "up for a DOS calculation."

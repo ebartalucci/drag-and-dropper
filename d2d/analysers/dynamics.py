@@ -211,7 +211,12 @@ def rdf(trajectory, a: str, b: str, *, r_max: float | None = None,
     edges = np.linspace(0.0, r_max, bins + 1)
     counts = np.zeros(bins)
     density = 0.0
-    same = a.strip().lower() == b.strip().lower()
+    # an atom is never its own neighbour: pairs are dropped by index, which
+    # is right whether the two selections are the same, overlap ('I' and
+    # 'I Br') or are apart. Per reference atom that leaves the second set
+    # less the atoms the two share, on average.
+    shared = np.isin(first, second).sum()
+    others = len(second) - shared / len(first)
 
     for frame in frames:
         cell = frame.cell
@@ -223,10 +228,9 @@ def rdf(trajectory, a: str, b: str, *, r_max: float | None = None,
             fractional = offsets @ inverse
             offsets = (fractional - np.round(fractional)) @ cell
             distances = np.sqrt(np.einsum("ijk,ijk->ij", offsets, offsets))
-            if same:
-                distances = distances[distances > 1e-8]
+            distances = distances[chunk[:, None] != second[None, :]]
             counts += np.histogram(distances, bins=edges)[0]
-        density += (len(second) - (1 if same else 0)) / abs(np.linalg.det(cell))
+        density += others / abs(np.linalg.det(cell))
 
     density /= len(frames)
     shells = 4.0 / 3.0 * np.pi * (edges[1:] ** 3 - edges[:-1] ** 3)
