@@ -9,6 +9,7 @@ the guessing lives, on its own, so that everything below it stays exact::
     detect(folder)                       everything that could be read here
     detect(folder, "thermodynamics")     only what an equilibration check needs
     detect_one(folder, "thermodynamics") the best of them, or an error
+    load_electronic("run/")              a run's bands and/or DOS, read
     role_files(folder, "cp2k", "atomic_orbitals", "topology")
                                          the files a role was chosen from
 
@@ -31,7 +32,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 
-from ..parsers import PARSERS, file_patterns, file_roles
+from ..parsers import PARSERS, file_patterns, file_roles, parse
 
 # A saved run - what `writers.save` wrote - is offered before the files it was
 # made from: it holds the same thing and loads in a fraction of the time.
@@ -177,6 +178,72 @@ def detect_one(folder, structure: str | None = None, **options) -> Candidate:
         f"nothing in {folder} looks like a run this library reads"
         + (f" as a {structure}" if structure else "")
         + f"; it holds {_summary(folder)}"
+    )
+
+
+COMMON = ".d2d.json"   # what writers.common writes: an ElectronicStructure
+
+
+def load_electronic(source, code: str | None = None, *, cache: bool = False):
+    """
+    A run's band structure and/or density of states, from a path.
+
+    `source` is a calculation folder, one output file in it (a vasprun.xml,
+    ...) or a '.d2d.json' that `writers.common` wrote. `code` ('vasp',
+    'cp2k', 'qe') picks the parser when the folder could be read by several,
+    or when a file is named so that nothing recognises it.
+
+    cache
+        True writes the parsed result as a '.d2d.json' next to `source`
+        ('electronic_structure.d2d.json' in a folder) and reads that on later
+        calls. A file newer than its copy is read again; a folder's copy is
+        trusted once written, so delete it after rerunning into the folder.
+    """
+    from ..writers.common import read_electronic_structure, write_electronic_structure
+
+    path = Path(source).expanduser()
+    if path.name.endswith(COMMON) or code == "common":
+        return read_electronic_structure(path)
+
+    copy = None
+    if cache:
+        copy = (path / f"electronic_structure{COMMON}" if path.is_dir()
+                else path.with_name(path.name + COMMON))
+        fresh = copy.is_file() and (
+            path.is_dir() or copy.stat().st_mtime >= path.stat().st_mtime)
+        if fresh:
+            return read_electronic_structure(copy)
+
+    data = _read_electronic(path, code)
+    if copy is not None:
+        write_electronic_structure(data, copy)
+    return data
+
+
+def _read_electronic(path: Path, code: str | None):
+    wanted = None if code is None else code.strip().lower()
+    if not path.exists():
+        raise FileNotFoundError(f"{path} does not exist")
+
+    folder = path if path.is_dir() else path.parent
+    found = [candidate for candidate in detect(folder, "electronic")
+             if candidate.complete and not candidate.saved
+             and (wanted is None or candidate.software == wanted)]
+    if path.is_file():
+        found = [candidate for candidate in found
+                 if path.resolve() in {f.resolve() for f in candidate.files.values()}]
+    if found:
+        return found[0].load()
+
+    if path.is_file() and wanted is not None and (wanted, "electronic") in PARSERS:
+        # a file named so that no pattern finds it: the code says what it is
+        role = next(iter(file_roles(wanted, "electronic")))
+        return parse(wanted, "electronic", {role: path})
+
+    raise LookupError(
+        f"nothing in {path} reads as a band structure or density of states"
+        + (f" from {wanted}" if wanted else "")
+        + "; pass code=... or point at the output file itself."
     )
 
 

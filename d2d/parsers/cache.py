@@ -30,7 +30,7 @@ import json
 import os
 from pathlib import Path
 
-from ..parsers import parse
+from .base_parser import parse
 from ..writers import save
 from ..writers.saved import SUFFIX, VERSION
 

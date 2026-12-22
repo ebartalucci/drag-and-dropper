@@ -112,6 +112,9 @@ def parse(
     data_structure: str,
     files: dict[str, str | Path],
     convert_units: bool = True,
+    *,
+    cache: bool = False,
+    refresh: bool = False,
     **options,
 ):
     """
@@ -131,6 +134,12 @@ def parse(
         True (default) converts every quantity to the canonical unit of its
         dimension (see core.units). False leaves the numbers as the code
         wrote them, with `.units` recording the code's own units.
+    cache
+        True keeps a '.d2d.npz' copy of a large read next to its files and
+        loads that on later calls with the same files and options (see
+        parsers.cache). False (default) reads the files and writes nothing.
+    refresh
+        With `cache`, read the files again and replace the cached copy.
     **options
         Parser-specific options, e.g. ``dedupe_restarts=False`` for CP2K.
 
@@ -138,6 +147,13 @@ def parse(
     -------
     The filled core data structure.
     """
+    if cache:
+        from .cache import cached_parse
+        if not convert_units:           # the default stays out of the cache key
+            options["convert_units"] = False
+        return cached_parse(software, data_structure, files, refresh=refresh,
+                            **options)
+
     key = _key(software, data_structure)
     build = PARSERS[key]
     paths = check_files(files, key)

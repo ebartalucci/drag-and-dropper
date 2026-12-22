@@ -7,8 +7,8 @@ import os
 import numpy as np
 import pytest
 
-from d2d.io import cache as cache_module
-from d2d.io.cache import FOLDER, cache_path, cached_parse
+from d2d.parsers import cache as cache_module
+from d2d.parsers.cache import FOLDER, cache_path, cached_parse
 
 
 @pytest.fixture
@@ -73,3 +73,17 @@ def test_a_folder_that_cannot_be_written_is_read_as_it_is(xyz, monkeypatch):
     monkeypatch.setattr(cache_module, "save", refuse)
     run = read(xyz)
     assert len(run) == 20 and "cache_status" not in run.metadata
+
+
+def test_parse_itself_goes_through_the_cache_when_asked(xyz):
+    from d2d.parsers import parse
+
+    assert "cache_status" not in parse("xyz", "trajectory", {"xyz": xyz}).metadata
+    first = parse("xyz", "trajectory", {"xyz": xyz}, cache=True)
+    second = parse("xyz", "trajectory", {"xyz": xyz}, cache=True)
+    assert first.metadata["cache_status"] == "written"
+    assert second.metadata["cache_status"] == "loaded"
+    # the same read through cached_parse hits the same copy
+    assert read(xyz).metadata["cache_status"] == "loaded"
+    again = parse("xyz", "trajectory", {"xyz": xyz}, cache=True, refresh=True)
+    assert again.metadata["cache_status"] == "written"

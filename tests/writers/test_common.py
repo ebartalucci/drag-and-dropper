@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from d2d.core.electronic import SpinType
-from d2d.io import load_electronic_structure
+from d2d.workflows.detect import load_electronic
 from d2d.plotters.bandstructure import build_bandstructure_figure
 from d2d.writers.common import read_electronic_structure, write_electronic_structure
 
@@ -45,11 +45,11 @@ def test_round_trip_is_pluggable_into_plotting(make_electronic_structure, tmp_pa
 
 
 def test_auto_detected_via_io_loader(make_electronic_structure, tmp_path):
-    """d2d.io.load_electronic_structure should recognize *.d2d.json automatically."""
+    """load_electronic should recognize *.d2d.json automatically."""
     es = make_electronic_structure()
     out_file = tmp_path / "bands.d2d.json"
     write_electronic_structure(es, out_file)
 
-    es2 = load_electronic_structure(out_file)  # no code= given - auto-detected
+    es2 = load_electronic(out_file)  # no code= given - auto-detected
     assert es2.spin_type == SpinType.NONSPINPOLARIZED
     np.testing.assert_allclose(es2.band_structure.eigenvalues, es.band_structure.eigenvalues)

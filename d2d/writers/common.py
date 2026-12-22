@@ -17,13 +17,12 @@ From then on, anything that accepts a calculation path - including the
 plotters - can read the .d2d.json file directly instead of the original
 code output, with no code-specific parser involved:
 
-    from d2d.io import load_electronic_structure
-    es2 = load_electronic_structure("bands.d2d.json")   # auto-detected by name
+    from d2d.workflows.detect import load_electronic
+    es2 = load_electronic("bands.d2d.json")   # recognised by its name
     plot_bandstructure(es2, ...)
 
-The `.d2d.json` suffix is what d2d.io.loader.detect_code() looks for; if you
-name the file differently, pass code="common" explicitly wherever a path is
-accepted.
+The `.d2d.json` suffix is what d2d.workflows.detect.load_electronic looks
+for; if you name the file differently, pass code="common" explicitly.
 """
 from __future__ import annotations
 
@@ -100,6 +99,5 @@ def read_electronic_structure(path) -> ElectronicStructure:
     return _decode(data)
 
 
-# Alias matching the parser contract (read_bands(path) -> ElectronicStructure)
-# so d2d.io.load_electronic_structure's dispatch works for this format too.
+# Alias kept for scripts that called read_bands() on a .d2d.json.
 read_bands = read_electronic_structure

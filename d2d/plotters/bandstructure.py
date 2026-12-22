@@ -23,7 +23,7 @@ Two entry points:
 
 - plot_bandstructure(source, ...) -> Figure
   Convenience wrapper for scripts/CLI/notebooks: accepts a calculation path
-  (auto-parsed via d2d.io) or an already-parsed structure, and optionally
+  (auto-parsed via d2d.workflows.detect.load_electronic) or an already-parsed structure, and optionally
   saves/displays the result.
 
 Both accept `theme=` to override any subset of DEFAULT_THEME.
@@ -170,7 +170,8 @@ def plot_bandstructure(source, output_file=None, backend="static", code=None,
 
     Parameters
     ----------
-    source       : str/Path (calculation dir or output file, parsed via d2d.io) or an
+    source       : str/Path (calculation dir or output file, see
+                   d2d.workflows.detect.load_electronic) or an
                    already-parsed ElectronicStructure/BandStructure
     output_file  : str or Path or None
                    static backend      -> saved as png/pdf/svg (by extension)
@@ -178,10 +179,10 @@ def plot_bandstructure(source, output_file=None, backend="static", code=None,
                    snapshot, requires the `kaleido` package)
     backend      : "static" (matplotlib) or "interactive" (plotly)
     code         : str or None – which parser to use when `source` is a path
-                   ("vasp", "cp2k", "qe", "lammps"); auto-detected if omitted
+                   ("vasp", "cp2k", "qe"); auto-detected if omitted
     cache        : bool – when `source` is a path, cache the parsed result next
                    to it as a `.d2d.json` file and reuse it on later calls
-                   instead of re-parsing. See d2d.io.load_electronic_structure.
+                   instead of re-parsing. See d2d.workflows.detect.load_electronic.
     show         : bool or None – display the figure. Defaults to True when
                    output_file is None, False otherwise.
     shift_efermi, elim, title, theme, linewidth : see build_bandstructure_figure
@@ -191,8 +192,8 @@ def plot_bandstructure(source, output_file=None, backend="static", code=None,
     The created figure object. Not auto-closed, so it stays usable afterwards.
     """
     if isinstance(source, (str, Path)):
-        from d2d.io import load_electronic_structure
-        structure = load_electronic_structure(source, code=code, cache=cache)
+        from d2d.workflows.detect import load_electronic
+        structure = load_electronic(source, code=code, cache=cache)
     else:
         structure = source
 

@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from ..io.cache import cached_parse
+from ..parsers.cache import cached_parse
 from ..parsers import available
 from ..projects import Project, Projects
 from ..workflows import detect
@@ -129,7 +129,7 @@ class Session(QObject):
         self._software = (software or codes[0]).strip().lower()
 
         self.datasets: dict[str, Dataset] = {}
-        self.use_cache = True        # large files are parsed once, see io.cache
+        self.use_cache = True        # large files are parsed once, see parsers.cache
         self.projects = Projects() if projects is None else projects
         self.project: Project | None = self.projects.by_path(self._project_dir)
 
@@ -226,7 +226,7 @@ class Session(QObject):
         Whatever `parse` raises is left to raise: the tab that asked for the
         load is the one that knows how to show the mistake.
 
-        Large files go through the cache (`d2d.io.cache`) unless the session
+        Large files go through the cache (`d2d.parsers.cache`) unless the session
         says not to (`use_cache`); `refresh` reads them from source again.
 
         A name read again is read again from wherever it is read from now: the

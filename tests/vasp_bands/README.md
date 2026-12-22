@@ -33,7 +33,7 @@ interactive figure as a static image (png/pdf/svg) instead of `.html`.
 ## Code-agnostic by design
 
 `plot_bandstructure()` accepts either a path (auto-detects VASP/CP2K/QE via
-`d2d.io.load_electronic_structure`, currently only VASP is implemented) or an
+`d2d.workflows.detect.load_electronic`) or an
 already-parsed `ElectronicStructure`/`BandStructure`. See `tests/io/` for the
 dispatch-layer tests.
 
@@ -41,7 +41,7 @@ dispatch-layer tests.
 
 Re-parsing a large `vasprun.xml` every time you want to replot gets slow.
 `d2d.writers.common` serializes the parsed `ElectronicStructure` to a single
-`*.d2d.json` file, which `d2d.io.load_electronic_structure` (and hence
+`*.d2d.json` file, which `d2d.workflows.detect.load_electronic` (and hence
 `plot_bandstructure`) auto-detects and reads directly - no code-specific
 parser involved on subsequent loads. You can do this manually:
 
