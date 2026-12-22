@@ -21,7 +21,7 @@ from ..core.atomic_orbitals import AtomicOrbitals
 from ..core.structure import Structure
 from ..core.thermodynamics import Thermodynamics
 from ..core.trajectory import Trajectory
-from . import saved, structures
+from . import mlff, saved, structures
 
 # core data structure -> the function that writes one. Adding a structure
 # means writing that function and adding one line here, as in PARSERS.
@@ -48,6 +48,10 @@ _KINDS = (
 ELSEWHERE = {
     "xyz": structures.write_xyz,
     "pdb": structures.write_pdb,
+    # training sets: never picked from a file name (a '.xyz' stays an xyz),
+    # only when asked for with format='mace' / 'deepmd'
+    "mace": mlff.write_mace,
+    "deepmd": mlff.write_deepmd,
 }
 
 
@@ -64,7 +68,7 @@ def save(data, path, format: str | None = None) -> Path:
         taken as a project to save into, and the run lands in its '.d2d'
         folder under the name of the file it came from.
     format
-        'd2d' (the default), 'xyz' or 'pdb'. Worked out from the name when it
+        'd2d' (the default), 'xyz', 'pdb', 'mace' or 'deepmd'. Worked out from the name when it
         is not said: 'frame.xyz' is an xyz, anything else the '.d2d.npz' that
         `parse("d2d", ...)` reads back.
 

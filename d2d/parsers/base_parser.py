@@ -48,7 +48,7 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from . import ase_io, bader, cp2k, cube, gromacs, lammps, qe, saved, structures, vasp
+from . import ase_io, bader, cp2k, cube, gromacs, lammps, mlff, qe, saved, structures, vasp
 
 # which module a code's parsers live in, for whatever else it says about
 # itself; `FILES` (what its files are called) is read from here.
@@ -57,6 +57,7 @@ _MODULES = {
     "vasp": vasp, "qe": qe, "cube": cube,
     "xyz": structures, "pdb": structures, "mol2": structures,
     "dcd": structures, "d2d": saved, "ase": ase_io,
+    "mace": mlff, "deepmd": mlff,
 }
 
 # (software or file format, data structure) -> the function that builds it.
@@ -97,6 +98,13 @@ PARSERS = {
     # anything ASE reads: its .traj, extxyz, LAMMPS dumps ...
     ("ase", "structure"): ase_io.ase_structure,
     ("ase", "trajectory"): ase_io.ase_trajectory,
+
+    # machine-learned force-field data: MACE's extended xyz (training labels
+    # or predictions) and DeePMD's npy system folders (see parsers.mlff)
+    ("mace", "structure"): mlff.mace_structure,
+    ("mace", "trajectory"): mlff.mace_trajectory,
+    ("deepmd", "structure"): mlff.deepmd_structure,
+    ("deepmd", "trajectory"): mlff.deepmd_trajectory,
 
     # what d2d itself wrote: a data structure parsed once and saved, read
     # back as it was rather than parsed again (see d2d.writers)
