@@ -136,7 +136,7 @@ def test_every_analysis_of_the_window_can_be_made_without_qt():
         "thermodynamics", "equilibration", "molecule3d", "snapshots",
         "orbital3d", "orbital_levels", "bands", "rashba", "spin_texture",
         "alignment", "dos", "framework", "msd", "rdf", "orientation",
-        "series",
+        "series", "vdos",
     }
 
 

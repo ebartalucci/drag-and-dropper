@@ -23,6 +23,12 @@ from ..parsers import available
 from ..projects import Project, Projects
 from ..workflows import detect
 
+# What reading or plotting a run may raise on a file it cannot make sense of.
+# Parsers raise RuntimeError (LAMMPS/VASP with no data) and a bad number can
+# give an ArithmeticError: the GUI says so in a dialog instead of dying.
+READ_ERRORS = (LookupError, OSError, TypeError, ValueError, RuntimeError,
+               ArithmeticError)
+
 
 @dataclass
 class Dataset:
@@ -331,7 +337,7 @@ class Session(QObject):
             try:
                 found.append(self.load(name, best.software, best.structure,
                                        dict(best.files)))
-            except (LookupError, OSError, TypeError, ValueError) as error:
+            except READ_ERRORS as error:
                 self.message.emit(f"{place.name}: not read ({error})")
         return found
 

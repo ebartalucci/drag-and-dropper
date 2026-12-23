@@ -1114,6 +1114,8 @@ class DosProcessing(Options):
             width = float(self.width.text())
         except ValueError:
             raise ValueError("the smearing width is a number in eV, e.g. 0.1") from None
+        if not width > 0:
+            raise ValueError("the smearing width must be above zero, e.g. 0.1 eV")
         return {"smear": self.smear.isChecked(), "smear_width": width,
                 "shifts": _shifts(self.shifts.text())}
 
@@ -2232,8 +2234,8 @@ class SeriesProcessing(Options):
     """
     What was varied for each run, and what to reduce each one to.
 
-    The parameters are filled in from the runs' folders - the manifest the
-    Inputs tab writes, else the folder names - one line per run, and can be
+    The parameters are filled in from the runs' folders - the '.d2d_series.json'
+    manifest, else the folder names - one line per run, and can be
     typed over: 'npt-300: temperature=300'.
     """
 

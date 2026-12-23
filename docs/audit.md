@@ -4,6 +4,8 @@
 >
 > Working tree at audit time contained uncommitted GROMACS/LAMMPS input work (`d2d/inputs/gromacs*.py`, `d2d/inputs/lammps*.py`, `d2d/inputs/codes.py`, `d2d/inputs/errors.py`).
 
+> **Update 2026-12-23:** input-file generation (`d2d/inputs/`, the Inputs tab, the send dialog) and `d2d/io/` have since been removed; d2d now only reads, analyses and plots. Sections below that refer to them are historical.
+
 ---
 
 ## Contents

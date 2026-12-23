@@ -27,6 +27,9 @@ from d2d.gui.session import Session  # noqa: E402
 from d2d.projects import Projects  # noqa: E402
 
 DATA = Path(__file__).parent / "data"
+# tests that read the reference runs in tests/data (not in the repository)
+needs_data = pytest.mark.skipif(not (DATA / "cp2k").is_dir(),
+                                reason="reference data is not available")
 
 RUNS = {
     "cp2k": ("ener", DATA / "cp2k" / "FAPbI3_4x4x4-pbe-npt-1.ener"),
@@ -53,6 +56,26 @@ def no_browser(monkeypatch):
     opened = []
     monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
     return opened
+
+
+@pytest.fixture(autouse=True)
+def no_modal_dialogs(monkeypatch):
+    """
+    No message box waits for a click.
+
+    Headless, nobody is there to close one and the suite hangs; a dialog that
+    was not expected fails the test instead. Tests that expect one patch it
+    themselves, over this.
+    """
+    from PyQt5.QtWidgets import QMessageBox
+
+    def unexpected(kind):
+        def box(parent, title, text="", *args, **kwargs):
+            pytest.fail(f"unexpected {kind} dialog: {title}: {text}")
+        return box
+
+    for kind in ("critical", "warning", "information"):
+        monkeypatch.setattr(QMessageBox, kind, unexpected(kind))
 
 
 @pytest.fixture
@@ -422,6 +445,7 @@ def test_what_was_typed_survives_a_change_of_code(window):
 # --- the folder, and what it is found to hold ------------------------------
 
 
+@needs_data
 def test_the_folder_is_looked_at_and_what_it_holds_is_offered(window):
     """Nothing is typed: the folder is looked at, and the panels offer it."""
     window.session.project_dir = DATA / "cp2k"
@@ -434,6 +458,7 @@ def test_the_folder_is_looked_at_and_what_it_holds_is_offered(window):
                for name in offered(panel.source.combos[0]))
 
 
+@needs_data
 def test_another_folder_means_another_code_and_no_edits(window):
     """The window knows no code by name; it asks the detector every time."""
     window.session.project_dir = DATA / "gromacs"
@@ -443,6 +468,7 @@ def test_another_folder_means_another_code_and_no_edits(window):
     assert window.session.found[0].software == "lammps"
 
 
+@needs_data
 def test_reading_a_run_the_folder_holds_takes_it_off_the_list(window):
     """It is one run, whether it has been read or not; not two entries."""
     window.session.project_dir = DATA / "cp2k"
@@ -458,6 +484,7 @@ def test_reading_a_run_the_folder_holds_takes_it_off_the_list(window):
     assert panel.source.combos[0].currentText() == after[0], "and stayed chosen"
 
 
+@needs_data
 def test_a_run_is_read_once_however_many_panels_ask_for_it(window):
     window.session.project_dir = DATA / "cp2k"
     analysis(window).set_count(2)
@@ -712,6 +739,7 @@ def test_the_analyses_offered_include_every_workflow(window):
         assert flow.label in labels
 
 
+@needs_data
 def test_the_equilibration_check_runs_and_says_what_it_found(window):
     window.session.project_dir = DATA / "cp2k"
     panel = panel_of(window, "Check equilibration")
@@ -723,6 +751,7 @@ def test_the_equilibration_check_runs_and_says_what_it_found(window):
     assert panel.summary.isVisibleTo(panel)
 
 
+@needs_data
 def test_what_an_analysis_read_joins_the_runs_the_others_can_use(window):
     window.session.project_dir = DATA / "cp2k"
     panel_of(window, "Check equilibration").run()
@@ -733,6 +762,7 @@ def test_what_an_analysis_read_joins_the_runs_the_others_can_use(window):
     assert dataset.data.has("temperature")
 
 
+@needs_data
 def test_the_range_the_average_is_taken_over_can_be_changed(window):
     """The processing row of the equilibration check: from where, to where."""
     window.session.project_dir = DATA / "cp2k"
@@ -749,6 +779,7 @@ def test_the_range_the_average_is_taken_over_can_be_changed(window):
     assert "averaged to frame" in panel.summary.toPlainText()
 
 
+@needs_data
 def test_a_range_that_is_not_a_number_is_said_rather_than_guessed(window,
                                                                   monkeypatch):
     from d2d.gui import analysis_tab as module
@@ -766,6 +797,7 @@ def test_a_range_that_is_not_a_number_is_said_rather_than_guessed(window,
     assert shown and "'auto', a fraction" in shown[0]
 
 
+@needs_data
 def test_a_workflow_needing_two_runs_gets_a_menu_each(window):
     """The snapshots want a trajectory and a thermodynamics; both are found."""
     window.session.project_dir = DATA / "cp2k"
@@ -777,6 +809,7 @@ def test_a_workflow_needing_two_runs_gets_a_menu_each(window):
     assert offered(panel.source.combos[1])[0] == "(none)", "it is optional"
 
 
+@needs_data
 def test_the_snapshots_are_run_and_written_out(window, tmp_path, monkeypatch):
     from d2d.gui import analysis_tab as module
 
@@ -801,6 +834,7 @@ def test_the_snapshots_are_run_and_written_out(window, tmp_path, monkeypatch):
     assert all(name.startswith("avgvol_frame") for name in written)
 
 
+@needs_data
 def test_the_snapshots_are_taken_at_the_average_of_the_chosen_quantity(window):
     """The volume unless another is asked for, and drawn along the chosen axis."""
     window.session.project_dir = DATA / "cp2k"
@@ -823,6 +857,7 @@ def test_the_snapshots_are_taken_at_the_average_of_the_chosen_quantity(window):
     assert panel.figure.axes[0].get_ylabel() == "potential (eV)"
 
 
+@needs_data
 def test_an_analysis_that_makes_no_structures_offers_no_way_to_write_them(window):
     window.session.project_dir = DATA / "cp2k"
     panel = panel_of(window, "Check equilibration")
@@ -1202,6 +1237,7 @@ def test_a_project_deleted_on_the_deck_goes(window, monkeypatch):
     assert len(Projects(window.session.projects.registry)) == 0
 
 
+@needs_data
 def test_a_project_deleted_on_the_deck_leaves_its_folder_alone(
         window, folder_of, monkeypatch):
     """The deck is the only way out of the list now, so it is the one tested."""
@@ -1338,6 +1374,7 @@ def test_a_deck_is_exported_and_read_back(window, tmp_path, monkeypatch):
 # --- the projects on the left ----------------------------------------------
 
 
+@needs_data
 def test_choosing_a_project_reads_its_folder(window, folder_of):
     folder = folder_of("cp2k")
     project = window.session.projects.add("cp2k run", folder)
@@ -1353,6 +1390,7 @@ def test_choosing_a_project_reads_its_folder(window, folder_of):
     assert any(c.software == "cp2k" for c in window.session.found)
 
 
+@needs_data
 def test_leaving_a_project_goes_back_to_the_folder_opened_on(window,
                                                              folder_of):
     """
@@ -1376,6 +1414,7 @@ def test_leaving_a_project_goes_back_to_the_folder_opened_on(window,
     assert DATA.name in panel.where.text()
 
 
+@needs_data
 def test_a_subfolder_of_a_project_can_be_worked_in(window, folder_of,
                                                    tmp_path):
     folder_of("gromacs")
@@ -1390,6 +1429,7 @@ def test_a_subfolder_of_a_project_can_be_worked_in(window, folder_of,
     assert "gromacs" in left(window).where.text()
 
 
+@needs_data
 def test_with_no_project_the_tree_shows_the_folder_in_use(window):
     """
     No project chosen is not nothing to look at: the folder in use is.
@@ -1405,6 +1445,7 @@ def test_with_no_project_the_tree_shows_the_folder_in_use(window):
     assert DATA.name in panel.where.text()
 
 
+@needs_data
 def test_with_no_project_a_subfolder_is_worked_in_without_losing_the_rest(
         window, folder_of, tmp_path):
     """The tree stays where it was rooted, and there is a way back up."""
@@ -1423,6 +1464,7 @@ def test_with_no_project_a_subfolder_is_worked_in_without_losing_the_rest(
     assert window.session.project_dir == tmp_path.resolve()
 
 
+@needs_data
 def test_a_project_with_one_folder_offers_no_choice(window, folder_of):
     window.session.use(window.session.projects.add("cp2k run",
                                                    folder_of("cp2k")))
@@ -1430,6 +1472,7 @@ def test_a_project_with_one_folder_offers_no_choice(window, folder_of):
     assert not left(window).folders.isVisibleTo(left(window))
 
 
+@needs_data
 def test_the_runs_of_a_folder_are_listed_read_or_not(window, folder_of):
     project = window.session.projects.add("cp2k run", folder_of("cp2k"))
     window.session.use(project)
@@ -1446,6 +1489,7 @@ def test_the_runs_of_a_folder_are_listed_read_or_not(window, folder_of):
     assert len(window.session.datasets) == 1
 
 
+@needs_data
 def test_forgetting_a_run_leaves_the_files_alone(window, folder_of):
     folder = folder_of("cp2k")
     window.session.use(window.session.projects.add("cp2k run", folder))

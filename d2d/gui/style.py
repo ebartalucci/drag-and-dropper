@@ -1,7 +1,7 @@
 """
 How the window looks: one style sheet for every tab.
 
-The Lab deck drew itself in its own colours; the Analysis and Inputs tabs were
+The Lab deck drew itself in its own colours; the Analysis tab was
 left to Qt's defaults, and the window read as two programs. This is the Lab
 deck's palette made into a style sheet the whole window is given, so a box,
 a button and a heading look the same wherever they are.

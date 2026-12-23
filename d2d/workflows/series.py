@@ -1,9 +1,9 @@
 """
 Workflow: a series of runs, one number each, against what was varied.
 
-The Inputs tab makes a temperature ladder, a cutoff scan, a set of structures
-through one protocol; this is the other half - read every run, reduce each to
-one value with its error bar, and draw it against the parameter::
+Given a temperature ladder, a cutoff scan, a set of structures through one
+protocol: read every run, reduce each to one value with its error bar, and
+draw it against the parameter::
 
     result = compare_series(runs, parameter="temperature", quantity="volume")
     result.draw(figure)
@@ -11,8 +11,8 @@ one value with its error bar, and draw it against the parameter::
 
 `runs` is (name, data, parameters) for each run: `data` a parsed run (a
 Thermodynamics, a Trajectory, a Structure), `parameters` what was varied for
-it ({'temperature': 300}). `parameters_of(folder)` finds them for a folder
-the Inputs tab wrote - in its '.d2d_series.json', or failing that in its name
+it ({'temperature': 300}). `parameters_of(folder)` finds them for a folder -
+in its '.d2d_series.json' (see `write_manifest`), or failing that in its name
 ('01.temperature300/02.pw_cutoff600').
 
 What a run reduces to:
@@ -269,8 +269,8 @@ def _series_of(data, quantity, every):
 
 def parameters_of(folder) -> dict:
     """
-    What was varied for the run in `folder`: the manifest the Inputs tab
-    writes beside it, else what its folder names say, the outermost first.
+    What was varied for the run in `folder`: the manifest `write_manifest`
+    put beside it, else what its folder names say, the outermost first.
     """
     folder = Path(folder)
     for place in (folder, *folder.parents[:3]):
@@ -289,7 +289,7 @@ def parameters_of(folder) -> dict:
 
 
 def write_manifest(folder, parameters: dict) -> Path:
-    """Say in a run folder what was varied for it (what Inputs calls)."""
+    """Say in a run folder what was varied for it (what `parameters_of` reads back)."""
     path = Path(folder) / MANIFEST
     path.write_text(json.dumps({"parameters": parameters}, indent=1, default=str))
     return path

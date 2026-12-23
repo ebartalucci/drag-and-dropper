@@ -50,6 +50,8 @@ def gaussian_smear(energies, weights, width=0.2, npts=2000, grid=None, cutoff=6.
     -------
     (grid, smeared) with grid shaped (npts,) and smeared matching `weights` rank.
     """
+    if not width > 0:
+        raise ValueError(f"smearing width must be above zero, got {width}")
     energies = np.asarray(energies, dtype=float)
     weights = np.asarray(weights, dtype=float)
     if grid is None:

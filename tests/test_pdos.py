@@ -283,3 +283,14 @@ def test_eigenvalues_far_from_the_grid_do_not_move_it():
     near = gaussian_smear([0.0], [1.0], width=0.1, grid=grid)[1]
     with_far = gaussian_smear([0.0, 500.0], [1.0, 1e6], width=0.1, grid=grid)[1]
     assert with_far == pytest.approx(near)
+
+
+def test_a_smearing_width_of_zero_is_refused_not_divided_by():
+    """A width typed as 0 in the window used to end in a ZeroDivisionError."""
+    import numpy as np
+    import pytest
+    from d2d.analysers.dos import gaussian_smear
+
+    for width in (0.0, -0.1):
+        with pytest.raises(ValueError, match="above zero"):
+            gaussian_smear(np.array([0.0, 1.0]), np.array([1.0, 1.0]), width=width)

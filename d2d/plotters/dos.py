@@ -389,6 +389,8 @@ def _smear_grid(energies, elim, width, reach=0.0):
     come out spiky; this covers the window with a spacing well under the width,
     a little beyond its edges so the curve stays smooth up to them.
     """
+    if not width > 0:
+        raise ValueError(f"smearing width must be above zero, got {width}")
     lo, hi = float(np.min(energies)) - reach, float(np.max(energies)) + reach
     if elim is not None:
         pad = 4 * width

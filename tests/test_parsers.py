@@ -135,7 +135,8 @@ def test_an_optional_role_may_be_left_out_or_be_none():
 def test_file_roles_says_what_a_parser_takes():
     assert file_roles("lammps", "thermodynamics") == {"log": True, "thermo": False}
     assert file_roles("cp2k", "thermodynamics") == {"ener": True}
-    assert file_roles("gromacs", "thermodynamics") == {"xvg": True}
+    # either file will do, so neither is required on its own
+    assert file_roles("gromacs", "thermodynamics") == {"edr": False, "xvg": False}
 
 
 def test_every_parser_declares_at_least_one_file():
@@ -143,7 +144,14 @@ def test_every_parser_declares_at_least_one_file():
     for software, structure in PARSERS:
         roles = file_roles(software, structure)
         assert roles, f"{software} {structure} takes no file"
+        if (software, structure) in ONE_OF:
+            continue                 # needs one of its files, none in particular
         assert any(roles.values()), f"{software} {structure} has no required file"
+
+
+# parsers that take one of several files: GROMACS an .edr or an .xvg,
+# CP2K and QE electronic any of bands, (P)DOS, output
+ONE_OF = {("gromacs", "thermodynamics"), ("cp2k", "electronic"), ("qe", "electronic")}
 
 
 # --- what goes wrong ------------------------------------------------------
@@ -170,10 +178,10 @@ def test_a_missing_file_is_refused():
         parse("cp2k", "thermodynamics", {"ener": DATA / "cp2k" / "not-there.ener"})
 
 
-def test_a_folder_is_not_a_file():
+def test_a_folder_is_not_a_file(tmp_path):
     """Picking a file out of a folder happens before `parse`, not inside it."""
     with pytest.raises(IsADirectoryError):
-        parse("gromacs", "thermodynamics", {"xvg": DATA / "gromacs"})
+        parse("gromacs", "thermodynamics", {"xvg": tmp_path})
 
     with pytest.raises(TypeError, match="role -> path"):
         parse("gromacs", "thermodynamics", DATA / "gromacs")

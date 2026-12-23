@@ -42,7 +42,7 @@ from PyQt5.QtWidgets import (
 
 from ..parsers import available, file_roles
 from ..workflows import role_files
-from .session import Session
+from .session import READ_ERRORS, Session
 from .widgets import PathRow
 
 
@@ -403,7 +403,7 @@ class LoadRunDialog(QDialog):
                 convert_units=self.convert.isChecked(),
                 **frames,
             )
-        except (LookupError, OSError, TypeError, ValueError) as error:
+        except READ_ERRORS as error:
             QMessageBox.critical(
                 self, "Could not read this run",
                 error.args[0] if error.args else str(error),

@@ -81,7 +81,7 @@ from ..writers.saved import SUFFIX
 from . import web
 from .analyses import ANALYSES, Many, NoOptions, takes
 from .load_dialog import LoadRunDialog
-from .session import Session
+from .session import READ_ERRORS, Session
 from .widgets import FolderChooser
 
 MAX_PANELS = 4
@@ -157,8 +157,7 @@ class ProjectPanel(QWidget):
         # are and works in the folders they already have.
         self.projects = QComboBox()
         self.projects.setToolTip(
-            "the project being worked on - the same one the Lab deck and the "
-            "Inputs tab are on"
+            "the project being worked on - the same one the Lab deck is on"
         )
         self.projects.currentIndexChanged.connect(self._on_project_chosen)
 
@@ -352,8 +351,7 @@ class ProjectPanel(QWidget):
         """
         Root the tree at the project and say which folder is being read.
 
-        With no project chosen the tree is rooted at the folder in use, the
-        way the Inputs tab roots it: the runs on the right are that folder's
+        With no project chosen the tree is rooted at the folder in use: the runs on the right are that folder's
         runs whether or not a project has been said, and a blank tree next to
         them only makes it look as though there is nothing there.
         """
@@ -376,7 +374,7 @@ class ProjectPanel(QWidget):
         A project's own folder is 'the project folder' - saying its path over
         four lines tells nobody anything - and a subfolder is named from the
         project down, which is what one wants to see. With no project it is
-        the folder itself that is named, as the Inputs tab names it.
+        the folder itself that is named.
         """
         folder = self.session.project_dir
         root = self._tree_root()
@@ -454,7 +452,7 @@ class ProjectPanel(QWidget):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             dataset = self.session.load_found(thing)
-        except (LookupError, OSError, TypeError, ValueError) as error:
+        except READ_ERRORS as error:
             QMessageBox.critical(
                 self, "Could not read this run",
                 error.args[0] if error.args else str(error),
@@ -626,7 +624,7 @@ class SourceRow(QWidget):
 
         below = QPushButton("Read the runs below")
         below.setToolTip("read every run in the folders under the one in use "
-                         "(a series the Inputs tab wrote, one folder each), "
+                         "(a series of runs, one folder each), "
                          "and tick them")
         below.clicked.connect(lambda: self._read_below(index, slot))
         every = QPushButton("All")
@@ -1236,7 +1234,7 @@ class AnalysisPanel(QGroupBox):
             recipe = (analysis.key, runs, copy.deepcopy(values))
             self.outcome = analysis.run(self.figure, runs, values)
             self.recipe = recipe
-        except (KeyError, LookupError, OSError, TypeError, ValueError) as error:
+        except READ_ERRORS as error:
             QMessageBox.critical(
                 self, "Could not do this",
                 error.args[0] if error.args else str(error),

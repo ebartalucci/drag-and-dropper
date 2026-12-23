@@ -3,6 +3,8 @@
 > Written 2026-08-20 · Sequenced from [`audit.md`](audit.md) (2026-08-13), re-checked against the
 > working tree on 2026-08-20 · Horizon: 16 weeks, September–December 2026
 
+> **Update 2026-12-23:** input-file generation (`d2d/inputs/`, the Inputs tab, the send dialog) and `d2d/io/` have since been removed; d2d now only reads, analyses and plots. Sections below that refer to them are historical.
+
 A sequenced plan for the improvements identified in the August audit, ordered so that each phase
 makes the next one cheaper. The first two weeks buy visibility; everything after that is only safe
 once they land.
