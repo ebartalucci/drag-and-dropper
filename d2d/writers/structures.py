@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..core.structure import Structure, cell_parameters
+from ..core.structure import Structure, cell_from_parameters, cell_parameters
 
 FORMATS = ("xyz", "pdb")
 
@@ -186,6 +186,14 @@ def _pdb_of(structure: Structure, comment: str | None) -> str:
         lines.append(f"REMARK    {comment}"[:80])
     if structure.cell is not None:
         a, b, c, alpha, beta, gamma = cell_parameters(structure.cell)
+        # a reader rebuilds the cell from CRYST1 in the standard orientation
+        # (a along x, b in the xy plane): the atoms go out in that frame too,
+        # or a cell written any other way (a VASP primitive cell, say) comes
+        # back with every atom in the wrong place
+        standard = cell_from_parameters(a, b, c, alpha, beta, gamma)
+        cell = np.asarray(structure.cell, dtype=float)
+        if not np.allclose(cell, standard, atol=1e-6):
+            positions = np.asarray(positions, dtype=float) @ np.linalg.inv(cell) @ standard
         lines.append(
             f"CRYST1{a:9.3f}{b:9.3f}{c:9.3f}"
             f"{alpha:7.2f}{beta:7.2f}{gamma:7.2f} "

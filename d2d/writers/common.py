@@ -38,6 +38,7 @@ from d2d.core.electronic import (
     ChiralDescriptors,
     DensityOfStates,
     ElectronicStructure,
+    ElectrostaticPotential,
     SpinType,
 )
 from d2d.core.structure import Structure
@@ -47,7 +48,8 @@ from d2d.core.structure import Structure
 # Extend these when core/electronic.py grows new dataclasses or enums.
 _KNOWN_DATACLASSES = {
     cls.__name__: cls
-    for cls in (ElectronicStructure, BandStructure, Structure, DensityOfStates, ChiralDescriptors)
+    for cls in (ElectronicStructure, BandStructure, Structure, DensityOfStates,
+                ChiralDescriptors, ElectrostaticPotential)
 }
 _KNOWN_ENUMS = {cls.__name__: cls for cls in (SpinType,)}
 

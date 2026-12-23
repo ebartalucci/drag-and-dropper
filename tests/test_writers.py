@@ -324,3 +324,25 @@ def test_a_file_from_a_newer_d2d_is_refused_rather_than_misread(tmp_path):
 
     with pytest.raises(ValueError, match="newer d2d"):
         read_saved(ahead)
+
+
+def test_a_pdb_of_a_rotated_cell_puts_the_atoms_where_they_were(tmp_path):
+    """
+    CRYST1 gives lengths and angles only; a reader lays the cell out with a
+    along x. A primitive fcc cell is not laid out that way: its atoms have to be
+    written in that frame or they come back in the wrong place.
+    """
+    from d2d.core.structure import Structure
+    from d2d.parsers import parse
+    from d2d.writers import write_pdb
+
+    a = 5.64
+    cell = np.array([[0, a / 2, a / 2], [a / 2, 0, a / 2], [a / 2, a / 2, 0]])
+    fractional = np.array([[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]])
+    structure = Structure(species=["Na", "Cl"], positions=fractional @ cell,
+                          cell=cell, pbc=(True, True, True))
+    path = write_pdb(structure, tmp_path / "rocksalt.pdb")
+    back = parse("pdb", "structure", {"pdb": path})
+
+    found = back.positions @ np.linalg.inv(back.cell)
+    np.testing.assert_allclose(found, fractional, atol=2e-3)

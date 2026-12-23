@@ -53,3 +53,18 @@ def test_auto_detected_via_io_loader(make_electronic_structure, tmp_path):
     es2 = load_electronic(out_file)  # no code= given - auto-detected
     assert es2.spin_type == SpinType.NONSPINPOLARIZED
     np.testing.assert_allclose(es2.band_structure.eigenvalues, es.band_structure.eigenvalues)
+
+
+def test_a_saved_potential_comes_back(make_electronic_structure, tmp_path):
+    """A CP2K run read with its Hartree cube carries a potential: the copy keeps it."""
+    from d2d.core.electronic import ElectrostaticPotential
+
+    es = make_electronic_structure()
+    es.potential = ElectrostaticPotential(profile=np.linspace(-1, 1, 5),
+                                          coordinates=np.arange(5.0), shape=(1, 1, 5))
+    path = tmp_path / "es.d2d.json"
+    write_electronic_structure(es, path)
+    back = read_electronic_structure(path).potential
+
+    np.testing.assert_allclose(back.profile, es.potential.profile)
+    np.testing.assert_allclose(back.coordinates, es.potential.coordinates)

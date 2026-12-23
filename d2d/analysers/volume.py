@@ -83,6 +83,10 @@ class AverageReport:
     cut_at: float | None = None # where that is on the run's own axis
     end: int | None = None      # where the average stops, None for the end
     end_at: float | None = None # where that is on the run's own axis
+    # the cut and the end on every axis the series has ('time', 'step'), so
+    # frames that carry only one of them are matched on that one
+    cut_marks: dict = field(default_factory=dict)
+    end_marks: dict = field(default_factory=dict)
     n: int = 0                  # frames the average was taken over
     series_length: int = 0      # frames the series holds altogether
     source: str = ""            # what the series came from
@@ -231,6 +235,7 @@ def average_of(trajectory=None, thermo=None, *, quantity: str = "volume",
     AverageReport, without snapshots; `closest_to_average` adds those.
     """
     series, axis, source, metadata, unit = _series(trajectory, thermo, quantity)
+    marks = _marks(thermo) if source == "thermodynamics" else {}
     stop = averaging_end(series, end)
     start = _cut_of(series[:stop], cut)
     tail = series[start:stop]
@@ -254,6 +259,9 @@ def average_of(trajectory=None, thermo=None, *, quantity: str = "volume",
         end=None if stop >= len(series) else int(stop),
         end_at=(float(axis[stop - 1])
                 if axis is not None and stop < len(series) else None),
+        cut_marks={name: float(along[start]) for name, along in marks.items()},
+        end_marks=({name: float(along[stop - 1]) for name, along in marks.items()}
+                   if stop < len(series) else {}),
         n=len(tail),
         series_length=len(series),
         source=source,
@@ -379,6 +387,12 @@ def _series(trajectory, thermo, quantity: str):
     return values, axis, "trajectory", dict(getattr(trajectory, "metadata", {})), unit
 
 
+def _marks(thermo) -> dict:
+    """The axes a thermodynamics has that frames may carry too."""
+    return {name: np.asarray(thermo.get(name), dtype=float)
+            for name in ("time", "step") if thermo.has(name)}
+
+
 def _onto_frames(trajectory, thermo, quantity: str) -> np.ndarray:
     """
     A thermodynamics series read at the frames of the trajectory.
@@ -451,16 +465,27 @@ def _first_frame(trajectory, report: AverageReport) -> int:
     if report.cut_at is None or report.source == "trajectory":
         return min(report.cut, max(len(trajectory) - 1, 0))
 
-    for name in ("time", "step"):
+    for name, cut_at in _on_axes(report.cut_marks, report.cut_at):
         marks = [_of(frame, name) for frame in trajectory]
         if all(mark is not None for mark in marks):
             after = [index for index, mark in enumerate(marks)
-                     if mark >= report.cut_at]
+                     if mark >= cut_at]
             return after[0] if after else max(len(trajectory) - 1, 0)
 
     # nothing says when a frame happened: fall back on the same fraction
     fraction = report.cut / max(report.series_length or report.cut + report.n, 1)
     return int(len(trajectory) * fraction)
+
+
+def _on_axes(marks: dict, at: float):
+    """
+    (axis, value) pairs to match frames on: the value on each axis the series
+    had, time first. A report made without them (by hand, or saved before
+    they were kept) has one value, read on whichever axis the frames carry.
+    """
+    if marks:
+        return [(name, marks[name]) for name in ("time", "step") if name in marks]
+    return [(name, at) for name in ("time", "step")]
 
 
 def _last_frame(trajectory, report: AverageReport) -> int:
@@ -476,11 +501,11 @@ def _last_frame(trajectory, report: AverageReport) -> int:
     if report.end_at is None or report.source == "trajectory":
         return min(report.end, len(trajectory))
 
-    for name in ("time", "step"):
+    for name, end_at in _on_axes(report.end_marks, report.end_at):
         marks = [_of(frame, name) for frame in trajectory]
         if all(mark is not None for mark in marks):
             beyond = [index for index, mark in enumerate(marks)
-                      if mark > report.end_at]
+                      if mark > end_at]
             return beyond[0] if beyond else len(trajectory)
 
     fraction = report.end / max(report.series_length, 1)

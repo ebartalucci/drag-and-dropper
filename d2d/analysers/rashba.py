@@ -52,9 +52,11 @@ class BranchFit:
     """What the parabola fit made of one band along one cut."""
     band_index: int
     k0: float             # vertex offset from the HS point, 1/A (signed; 0 if none)
-    E_R: float            # Rashba energy, eV  (0 when no in-window extremum)
+    E_R: float            # Rashba energy, eV, >= 0 (0 when no in-window extremum)
     alpha_R: float        # 2 E_R / |k0|, eV*A (0 when no in-window extremum)
-    eff_mass: float       # m*/m_e from the curvature (nan if the band curves down)
+    eff_mass: float       # m*/m_e from the curvature (nan if it curves the wrong way
+                          # for the band edge: down for a CBM, up for a VBM; for a
+                          # VBM it is the hole mass, positive)
     has_extremum: bool    # whether the vertex falls on the fitted arm
     rms_residual: float   # eV, how well the parabola describes the data
     n_points: int         # points used in the fit
@@ -90,7 +92,7 @@ class RashbaFit:
                     f"m*={b.eff_mass:.3f} m_e  rms={b.rms_residual * 1e3:.2f} meV")
             else:
                 lines.append(
-                    f"  band {b.band_index}: no minimum in window (monotonic here) "
+                    f"  band {b.band_index}: no extremum in window (monotonic here) "
                     f"rms={b.rms_residual * 1e3:.2f} meV")
         return "\n".join(lines)
 
@@ -129,26 +131,33 @@ def _arm_indices(kdist, hs, toward, window, segment_breaks):
     return sorted(idxs)
 
 
-def _fit_branch(k, E, band_index, arm_sign, window, E_cross):
-    """Fit E = a k^2 + b k + c on one arm and read off the Rashba numbers."""
+def _fit_branch(k, E, band_index, arm_sign, window, E_cross, curve=1):
+    """
+    Fit E = a k^2 + b k + c on one arm and read off the Rashba numbers.
+
+    `curve` is +1 for a conduction band (the split branch dips to a minimum
+    below the crossing) and -1 for a valence band (it rises to a maximum above
+    it); a vertex counts only when the band curves that way.
+    """
     a, b, c = (float(v) for v in np.polyfit(k, E, 2))
     resid = E - (a * k ** 2 + b * k + c)
     rms = float(np.sqrt(np.mean(resid ** 2)))
 
     vertex_k = -b / (2 * a) if a != 0 else float("nan")
-    # the vertex is a real, usable minimum only if the band curves up and the
-    # vertex sits on the arm we fitted (same side as the cut, within the window)
-    has_extremum = bool(a > 0 and 0.0 < vertex_k * arm_sign <= window)
+    # the vertex is a real, usable extremum only if the band curves the way its
+    # edge does and the vertex sits on the arm we fitted (same side as the
+    # cut, within the window)
+    has_extremum = bool(a * curve > 0 and 0.0 < vertex_k * arm_sign <= window)
 
     if has_extremum:
-        E_min = c - b * b / (4 * a)
-        E_R = float(E_cross - E_min)
+        E_vertex = c - b * b / (4 * a)
+        E_R = float((E_cross - E_vertex) * curve)
         k0 = float(vertex_k)
         alpha_R = 2 * E_R / abs(k0) if k0 != 0 else 0.0
     else:
         E_R, k0, alpha_R = 0.0, 0.0, 0.0
 
-    eff_mass = float(HBAR2_OVER_2ME / a) if a > 0 else float("nan")
+    eff_mass = float(HBAR2_OVER_2ME / (a * curve)) if a * curve > 0 else float("nan")
     return BranchFit(
         band_index=band_index, k0=k0, E_R=E_R, alpha_R=alpha_R,
         eff_mass=eff_mass, has_extremum=has_extremum, rms_residual=rms,
@@ -158,7 +167,7 @@ def _fit_branch(k, E, band_index, arm_sign, window, E_cross):
 
 def rashba_split(bands: BandStructure, band_indices, hs_kindex: int,
                  toward_kindex: int, window: float = 0.125,
-                 spin: int = 0) -> RashbaFit:
+                 spin: int = 0, band_edge: str = "cbm") -> RashbaFit:
     """
     Fit the Rashba split of a band pair along one cut through a HS point.
 
@@ -172,6 +181,9 @@ def rashba_split(bands: BandStructure, band_indices, hs_kindex: int,
                     direction, e.g. the Z index for a Gamma->Z fit).
     window        : half-width of the fit window along the cut, in 1/A.
     spin          : spin channel of `eigenvalues` to read (0 for SOC).
+    band_edge     : 'cbm' (the branch dips to a minimum, the default) or 'vbm'
+                    (it rises to a maximum; E_R and the hole mass come out
+                    positive).
 
     Returns
     -------
@@ -179,6 +191,9 @@ def rashba_split(bands: BandStructure, band_indices, hs_kindex: int,
     """
     if isinstance(band_indices, (int, np.integer)):
         band_indices = (int(band_indices),)
+    curve = {"cbm": 1, "vbm": -1}.get(str(band_edge).lower())
+    if curve is None:
+        raise ValueError("band_edge must be 'cbm' or 'vbm'")
 
     kdist = _k_axis(bands)
     on_path = (np.flatnonzero(np.asarray(bands.path_mask))
@@ -216,7 +231,7 @@ def rashba_split(bands: BandStructure, band_indices, hs_kindex: int,
 
     branches = [
         _fit_branch(k, eig[spin, idxs, bi], bi, arm_sign, window,
-                    E_cross=float(eig[spin, hs_kindex, bi]))
+                    E_cross=float(eig[spin, hs_kindex, bi]), curve=curve)
         for bi in band_indices
     ]
     # k_labels are keyed by the run's own k-point index, the fit by the

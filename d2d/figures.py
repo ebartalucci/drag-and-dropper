@@ -282,7 +282,17 @@ def draw_rashba(figure, runs, values) -> Outcome:
 
     lower, upper = values["band_lower"], values["band_upper"]
     band_indices = (lower,) if lower == upper else (lower, upper)
-    fit = rashba_split(bs, band_indices, hs_kindex, toward_kindex, window=values["window"])
+    # bands below the Fermi level are a valence pair: their split rises to a
+    # maximum rather than dipping to a minimum
+    edge = "cbm"
+    if es.fermi_level is not None:
+        eig = np.asarray(bs.eigenvalues)
+        if bs.path_mask is not None:
+            eig = eig[:, np.asarray(bs.path_mask), :]
+        if np.mean(eig[0, hs_kindex, list(band_indices)]) < es.fermi_level:
+            edge = "vbm"
+    fit = rashba_split(bs, band_indices, hs_kindex, toward_kindex,
+                       window=values["window"], band_edge=edge)
 
     shift = (es.fermi_level or 0.0) if values["shift_efermi"] else 0.0
     axes = figure.get_axes()

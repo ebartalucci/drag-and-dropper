@@ -30,6 +30,7 @@ distances in Angstrom (a cube writes Bohr).
 from __future__ import annotations
 
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +46,9 @@ from ..core.units import convert
 # and neither is anything to align bands with - but `parse` reads whichever
 # cube it is handed, whatever the file is called.
 FILES = {
-    "potential": {"cube": ("*v_hartree*.cube", "*v_hartree*.dat", "*LOCPOT*")},
+    # (a VASP LOCPOT is not a cube - another layout, eV and A - so it is not
+    # offered here; it needs a reader of its own)
+    "potential": {"cube": ("*v_hartree*.cube", "*v_hartree*.dat")},
     "structure": {"cube": "*.cube"},
 }
 
@@ -187,9 +190,14 @@ def read_cube(path: str | Path, *, axis: int | str = 2,
 
 def _floats(text: str, path: Path) -> np.ndarray:
     """The numbers in a stretch of a cube's data section."""
+    # numpy stops at the first token it cannot read and only warns (a
+    # DeprecationWarning, a ValueError in later versions): either way the
+    # values that ran together, or a Fortran 'D' exponent, go to the regex
     try:
-        return np.fromstring(text, dtype=np.float64, sep=" ")
-    except ValueError:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            return np.fromstring(text, dtype=np.float64, sep=" ")
+    except (ValueError, DeprecationWarning):
         found = _NUMBER.findall(text)
         if not found:
             raise ValueError(

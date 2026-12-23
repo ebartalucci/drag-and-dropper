@@ -14,6 +14,7 @@ software-aware k-path labeller is planned separately).
 """
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
@@ -35,6 +36,8 @@ FILES = {
 }
 
 
+log = logging.getLogger(__name__)
+
 def electronic(bands=None, dos=None, scf_out=None, *, convert_units: bool = True):
     """
     A QE run's electronic structure: its band structure and/or density of
@@ -50,8 +53,13 @@ def electronic(bands=None, dos=None, scf_out=None, *, convert_units: bool = True
 
     fermi = _parse_fermi(scf_out) if scf_out else None
     spin_type = _parse_spin_type(scf_out) if scf_out else None
+    alat = _parse_alat(scf_out) if scf_out else None
 
-    band_structure = read_bands(bands, fermi=fermi) if bands else None
+    band_structure = read_bands(bands, fermi=fermi, alat=alat) if bands else None
+    if band_structure is not None and alat is None:
+        log.warning("qe.electronic: no 'scf_out' (or no alat in it), so the "
+                    "k-axis stays in 2*pi/alat - not 1/A; Rashba and spin-"
+                    "texture numbers need the scf output to be right")
     density = read_dos(dos) if dos else None
     if density is not None and fermi is None:
         fermi = density.fermi_energy
@@ -63,16 +71,22 @@ def electronic(bands=None, dos=None, scf_out=None, *, convert_units: bool = True
         dos=density,
         fermi_level=fermi,
         spin_type=spin_type,
-        metadata={"code": "QE"},
+        metadata={"code": "QE",
+                  "k_units": "1/Angstrom" if alat is not None or bands is None
+                             else "2pi/alat"},
     )
 
 
-def read_bands(gnu, fermi=None) -> BandStructure:
+def read_bands(gnu, fermi=None, alat=None) -> BandStructure:
     """
     Parse a QE `bands.x` `*.dat.gnu` file into a BandStructure.
 
     The file is blank-line-separated blocks, one per band, each row a
     `k_distance  energy` pair; every block shares the same k-distance axis.
+
+    bands.x writes k (the distances and the filband's k-vectors) in units of
+    2*pi/alat. With `alat` (bohr, from the scf output) they are turned into
+    1/Angstrom like every other code's; without it they are left as written.
     """
     path = Path(gnu)
     blocks, current = [], []
@@ -107,7 +121,21 @@ def read_bands(gnu, fermi=None) -> BandStructure:
     # spin texture needs. Attach them when they are there; a plain path without
     # them just keeps zero k-vectors and no projections.
     _attach_filband(bs, path)
+    if alat:
+        to_inverse_angstrom = 2 * np.pi / (alat * BOHR_IN_ANGSTROM)
+        bs.k_distances = bs.k_distances * to_inverse_angstrom
+        bs.k_points = np.asarray(bs.k_points, dtype=float) * to_inverse_angstrom
     return bs
+
+
+BOHR_IN_ANGSTROM = 0.529177210903
+
+
+def _parse_alat(scf_out) -> float | None:
+    """The lattice parameter alat, in bohr, from a pw.x output."""
+    match = re.search(r"lattice parameter \(alat\)\s*=\s*([0-9.]+)",
+                      Path(scf_out).read_text(errors="ignore"))
+    return float(match.group(1)) if match else None
 
 
 def read_filband(path):
@@ -175,12 +203,20 @@ def _attach_filband(bs, gnu_path: Path) -> None:
 
 
 def read_dos(dos) -> DensityOfStates:
-    """Parse a QE `dos.x` `*dos.dat` file (E, DOS, integrated DOS) into a DOS."""
+    """
+    Parse a QE `dos.x` `*dos.dat` file into a DOS.
+
+    Unpolarised it is (E, DOS, integrated DOS); spin-polarised (nspin=2) it is
+    (E, DOS up, DOS down, integrated DOS), and both channels are kept.
+    """
     path = Path(dos)
     fermi = _fermi_from_header(path)
-    data = np.loadtxt(path, comments="#")
+    data = np.atleast_2d(np.loadtxt(path, comments="#"))
     energies = data[:, 0]
-    total = data[:, 1][None, :]                   # (1, N)
+    if data.shape[1] >= 4:
+        total = data[:, 1:3].T                    # (2, N): up, down
+    else:
+        total = data[:, 1][None, :]               # (1, N)
     return DensityOfStates(
         energies=energies, total=total, projected={}, fermi_energy=fermi,
     )

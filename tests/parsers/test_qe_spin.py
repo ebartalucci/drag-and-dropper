@@ -74,3 +74,42 @@ def test_read_filband_shapes(tmp_path):
     assert kvecs.shape == (3, 3)
     assert values.shape == (3, 2)
     np.testing.assert_allclose(values[:, 0], [-1.0, -0.9, -0.8])
+
+
+def test_a_spin_polarised_dos_keeps_both_channels(tmp_path):
+    """dos.x with nspin=2 writes E, up, down, integrated: down is not dropped."""
+    unpolarised = tmp_path / "a.dos"
+    unpolarised.write_text("#  E (eV)   dos(E)     Int dos(E) EFermi =    1.000 eV\n"
+                           " -1.0  2.0  0.0\n  0.0  4.0  1.0\n  1.0  6.0  2.0\n")
+    polarised = tmp_path / "b.dos"
+    polarised.write_text("#  E (eV)   dosup(E)   dosdw(E)  Int dos(E) EFermi =  1.000 eV\n"
+                         " -1.0  1.0  3.0  0.0\n  0.0  1.0  3.0  1.0\n  1.0  1.0  3.0  2.0\n")
+
+    one = qe.read_dos(unpolarised)
+    assert one.total.shape == (1, 3) and one.fermi_energy == 1.0
+    np.testing.assert_allclose(one.total[0], [2.0, 4.0, 6.0])
+
+    two = qe.read_dos(polarised)
+    assert two.total.shape == (2, 3)
+    np.testing.assert_allclose(two.total, [[1, 1, 1], [3, 3, 3]])
+
+
+def test_the_k_axis_is_turned_from_2pi_over_alat_into_inverse_angstrom(tmp_path):
+    """bands.x writes k in 2*pi/alat: with the scf output it comes out in 1/A."""
+    (tmp_path / "x.dat.gnu").write_text(GNU)
+    (tmp_path / "x.dat").write_text(MAIN)
+    (tmp_path / "x.scf.out").write_text(
+        "     lattice parameter (alat)  =      10.0000  a.u.\n"
+        "     the Fermi energy is     0.5000 ev\n")
+    factor = 2 * np.pi / (10.0 * 0.529177210903)
+
+    plain = qe.electronic(bands=tmp_path / "x.dat.gnu")
+    scaled = qe.electronic(bands=tmp_path / "x.dat.gnu", scf_out=tmp_path / "x.scf.out")
+
+    assert plain.metadata["k_units"] == "2pi/alat"
+    assert scaled.metadata["k_units"] == "1/Angstrom"
+    np.testing.assert_allclose(scaled.band_structure.k_distances,
+                               plain.band_structure.k_distances * factor)
+    np.testing.assert_allclose(scaled.band_structure.k_points,
+                               plain.band_structure.k_points * factor)
+    assert scaled.band_structure.k_points[1, 0] == pytest.approx(0.1 * factor)

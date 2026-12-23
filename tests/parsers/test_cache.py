@@ -87,3 +87,24 @@ def test_parse_itself_goes_through_the_cache_when_asked(xyz):
     assert read(xyz).metadata["cache_status"] == "loaded"
     again = parse("xyz", "trajectory", {"xyz": xyz}, cache=True, refresh=True)
     assert again.metadata["cache_status"] == "written"
+
+
+def test_a_saved_run_keeps_each_frame_energy_and_stress(tmp_path):
+    """MD and training sets need these back: a copy that drops them is wrong."""
+    from d2d.core.structure import Structure
+    from d2d.core.trajectory import Trajectory
+    from d2d.parsers import parse
+    from d2d.writers import save
+
+    frames = [Structure(species=["H", "H"], positions=np.eye(3)[:2] * (1 + i),
+                        cell=np.eye(3) * 5, pbc=(True,) * 3, chiral=True,
+                        energy=None if i == 1 else -1.0 - i,
+                        stress=np.full((3, 3), float(i)))
+              for i in range(3)]
+    path = save(Trajectory(frames=frames), tmp_path / "run.d2d.npz")
+    back = parse("d2d", "trajectory", {"file": path}).frames
+
+    assert [frame.energy for frame in back] == [-1.0, None, -3.0]
+    for i, frame in enumerate(back):
+        np.testing.assert_allclose(frame.stress, np.full((3, 3), float(i)))
+        assert frame.chiral

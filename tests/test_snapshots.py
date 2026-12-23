@@ -29,6 +29,8 @@ from d2d.writers import write_frames, write_pdb, write_xyz
 DATA = Path(__file__).parent / "data"
 CP2K = {"pos": DATA / "cp2k" / "FAPbI3_4x4x4-pbe-npt-pos-1.xyz",
         "cell": DATA / "cp2k" / "FAPbI3_4x4x4-pbe-npt-1.cell"}
+needs_cp2k = pytest.mark.skipif(not CP2K["pos"].is_file(),
+                                reason="reference data for cp2k is not available")
 
 
 def breathing(n=600, volume=1000.0, spread=10.0, seed=0, ramp=0) -> Trajectory:
@@ -277,6 +279,7 @@ def test_the_format_follows_the_name(tmp_path):
 # --- the workflow ----------------------------------------------------------
 
 
+@needs_cp2k
 def test_the_workflow_finds_the_run_and_returns_the_frames():
     result = run_workflow("snapshots", DATA / "cp2k", n=4)
 
@@ -287,6 +290,7 @@ def test_the_workflow_finds_the_run_and_returns_the_frames():
     assert "average volume" in result.summary
 
 
+@needs_cp2k
 def test_the_workflow_reads_both_runs_of_the_folder():
     """The trajectory for the frames, the thermodynamics when there is one."""
     result = run_workflow("snapshots", DATA / "cp2k", n=2)
@@ -303,6 +307,7 @@ def test_the_frames_are_the_ones_the_report_names():
         assert frame is run[number]
 
 
+@needs_cp2k
 def test_the_workflow_writes_them_where_it_is_told(tmp_path):
     result = run_workflow("snapshots", DATA / "cp2k", n=3)
 
@@ -313,12 +318,14 @@ def test_the_workflow_writes_them_where_it_is_told(tmp_path):
         assert path.exists()
 
 
+@needs_cp2k
 def test_nothing_is_written_until_it_is_asked_for(tmp_path):
     run_workflow("snapshots", DATA / "cp2k", n=3)
 
     assert not list(tmp_path.iterdir())
 
 
+@needs_cp2k
 def test_the_files_can_be_named_instead_of_found():
     result = average_volume_snapshots(
         files={"trajectory": CP2K}, software={"trajectory": "cp2k"}, n=2,
@@ -335,6 +342,7 @@ def test_a_run_already_parsed_is_taken_as_it_is():
     assert result.values["source"] == "trajectory"
 
 
+@needs_cp2k
 def test_the_workflow_draws_into_a_figure_it_is_given():
     pytest.importorskip("matplotlib")
     from matplotlib.figure import Figure
@@ -345,3 +353,29 @@ def test_the_workflow_draws_into_a_figure_it_is_given():
 
     assert len(figure.axes) == 2
     assert figure.axes[0].get_xlabel() == "frame"
+
+
+def test_frames_that_carry_only_a_step_are_cut_where_the_thermo_was():
+    """
+    A LAMMPS log prints the time and the step, a dcd frame only the step: the
+    cut, placed on the log's time, must land on the frame of the same step -
+    not on the frame whose step number equals that time.
+    """
+    from d2d.analysers.volume import closest_to_average
+    from d2d.core.structure import Structure
+    from d2d.core.thermodynamics import Thermodynamics
+    from d2d.core.trajectory import Trajectory
+
+    steps = np.arange(0, 1000, 10)                   # 2 fs a step
+    volume = 1000 + np.r_[np.linspace(-50, 0, 30),
+                          np.random.default_rng(0).normal(0, 1, 70)]
+    thermo = Thermodynamics(step=steps, time=steps * 2.0, volume=volume)
+    frames = Trajectory([Structure(species=["H"], positions=[[0, 0, 0]],
+                                   cell=np.eye(3) * np.cbrt(v), pbc=True,
+                                   info={"step": int(s)})
+                         for s, v in zip(steps, volume)], {})
+
+    report = closest_to_average(frames, thermo, cut=40, n=3)
+    assert report.cut_marks == {"time": 800.0, "step": 400.0}
+    assert min(snapshot.frame for snapshot in report.snapshots) >= 40
+    assert min(snapshot.frame for snapshot in report.snapshots) < 80

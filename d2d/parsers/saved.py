@@ -226,9 +226,12 @@ def _unstack(values: dict, header: dict) -> list[Structure]:
     for index in range(n_frames):
         frame = dict(shared)
         for name, saved_as in (("positions", "positions"), ("cell", "cells"),
-                               ("forces", "forces")):
+                               ("forces", "forces"), ("stress", "stresses"),
+                               ("reciprocal_lattice", "reciprocal_lattices")):
             if saved_as in values:
                 frame[name] = values[saved_as][index]
+        if "energies" in values and np.isfinite(values["energies"][index]):
+            frame["energy"] = float(values["energies"][index])
 
         frames.append(Structure(
             **frame,
@@ -236,7 +239,7 @@ def _unstack(values: dict, header: dict) -> list[Structure]:
             info={name: _scalar(column[index]) for name, column in info.items()},
             metadata=dict(per_frame_metadata[index]),
             **{name: plain[name] for name in
-               ("pbc", "charge", "multiplicity", "space_group")
+               ("pbc", "chiral", "charge", "multiplicity", "space_group")
                if plain.get(name) is not None},
         ))
     return frames

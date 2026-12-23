@@ -140,7 +140,7 @@ class BandStructure:
         if not np.any(mask):
             # No zero-weight kpoints → assume all are band-structure kpoints
             log.warning("No zero-weight k-points found; using all k-points.")
-            mask = np.ones(len(self.weights), dtype=bool)
+            mask = np.ones(len(self.k_points), dtype=bool)
 
         kpts_sel  = self.k_points[mask]                        # (Nk0, 3)
         kpts_cart = kpts_sel @ recip_lattice                     # (Nk0, 3)

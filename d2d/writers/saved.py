@@ -176,6 +176,17 @@ def _stack(data: Trajectory) -> dict | None:
                 [getattr(frame, name) for frame in data.frames]
             )
 
+    # per-frame energy and stress: an energy missing from a frame is NaN
+    energies = [frame.energy for frame in data.frames]
+    if any(energy is not None for energy in energies):
+        values["energies"] = np.array(
+            [np.nan if energy is None else float(energy) for energy in energies])
+    for name in ("stress", "reciprocal_lattice"):
+        if all(getattr(frame, name) is not None for frame in data.frames):
+            values[_PLURAL.get(name, name)] = np.stack(
+                [np.asarray(getattr(frame, name), dtype=float)
+                 for frame in data.frames])
+
     for name in names:
         values[f"arrays/{name}"] = np.stack(
             [frame.arrays[name] for frame in data.frames]
@@ -189,6 +200,7 @@ def _stack(data: Trajectory) -> dict | None:
 
     values["__values__"] = _json({
         "pbc": first.pbc,
+        "chiral": first.chiral,
         "charge": first.charge,
         "multiplicity": first.multiplicity,
         "space_group": first.space_group,
@@ -198,7 +210,8 @@ def _stack(data: Trajectory) -> dict | None:
 
 
 # 'cell' is one per frame, so a run of them is 'cells'.
-_PLURAL = {"cell": "cells"}
+_PLURAL = {"cell": "cells", "stress": "stresses",
+           "reciprocal_lattice": "reciprocal_lattices"}
 
 
 # --- writing them out ------------------------------------------------------

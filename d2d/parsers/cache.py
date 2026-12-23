@@ -34,6 +34,10 @@ from .base_parser import parse
 from ..writers import save
 from ..writers.saved import SUFFIX, VERSION
 
+# Raised when what a copy holds changes, so that older copies are read again
+# from the files: 2 - per-frame energy and stress are kept (they were dropped)
+REVISION = 2
+
 FOLDER = ".d2d_cache"
 MIN_SIZE = 2_000_000            # bytes of source below which nothing is cached
 
@@ -92,6 +96,7 @@ def cache_path(software: str, structure: str, files: dict,
                   if path},
         "options": options,
         "format": VERSION,
+        "revision": REVISION,
     }
     digest = hashlib.sha1(
         json.dumps(key, sort_keys=True, default=str).encode()

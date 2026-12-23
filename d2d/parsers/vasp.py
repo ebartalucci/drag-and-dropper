@@ -87,7 +87,7 @@ def read_bands(path: str | Path) -> ElectronicStructure:
     kpoints, weights = _parse_kpoints(root)
     k_labels       = _parse_labels(root, kpoints, weights, path.parent)
     efermi         = _parse_efermi(root)
-    eigenvalues    = _parse_eigenvalues(root)   # shape (Nspin, Nk, Nbands)
+    eigenvalues, occupations = _parse_eigenvalues(root, occupations=True)
     spin_type      = _parse_spin_type(root)
     species, positions, cell = _parse_structure(root)
 
@@ -105,6 +105,7 @@ def read_bands(path: str | Path) -> ElectronicStructure:
         weights=weights,
         k_labels=k_labels,
         fermi_level=efermi,
+        occupations=occupations,
     )
 
     # spin projections (Sx,Sy,Sz per k, band) live in a sibling PROCAR, not in
@@ -129,6 +130,8 @@ def read_bands(path: str | Path) -> ElectronicStructure:
         spin_type=spin_type,
         band_structure=bs,
         converged=_parse_converged(root),
+        n_electrons=_parse_nelect(root),
+        n_bands=int(eigenvalues.shape[2]),
         metadata={"source": str(path), "code": "VASP"},
     )
 
@@ -407,8 +410,11 @@ def _parse_efermi(root) -> float:
     return efermi
 
 
-def _parse_eigenvalues(root) -> np.ndarray:
-    """Returns array of shape (Nspin, Nk, Nbands)."""
+def _parse_eigenvalues(root, occupations: bool = False):
+    """
+    Eigenvalues shaped (Nspin, Nk, Nbands); with `occupations`, the pair
+    (eigenvalues, occupations), both of that shape.
+    """
     # Located under <calculation><eigenvalues><array><set>
     # Structure: set spin="1"  →  set comment="kpoint 1"  →  r  (energy occ)
     eigenvalues_up = None
@@ -429,12 +435,10 @@ def _parse_eigenvalues(root) -> np.ndarray:
                 kpt_sets = spin_set.findall("set")
                 spin_eigs = []
                 for kpt_set in kpt_sets:
-                    band_eigs = []
-                    for r in kpt_set.findall("r"):
-                        vals = _text_to_floats(r.text)
-                        band_eigs.append(vals[0])   # energy only
-                    spin_eigs.append(band_eigs)
-                all_spins.append(np.array(spin_eigs))   # (Nk, Nb)
+                    # each <r> is 'energy occupation'
+                    spin_eigs.append([_text_to_floats(r.text)[:2]
+                                      for r in kpt_set.findall("r")])
+                all_spins.append(np.array(spin_eigs))   # (Nk, Nb, 2)
 
             if len(all_spins) >= 1:
                 eigenvalues_up = all_spins[0]
@@ -448,12 +452,24 @@ def _parse_eigenvalues(root) -> np.ndarray:
     if eigenvalues_up is None:
         raise RuntimeError("Could not parse eigenvalues from vasprun.xml")
     
-    nbands = eigenvalues_up.shape[1]
-    
     if eigenvalues_dn is not None:
-        return np.stack([eigenvalues_up, eigenvalues_dn], axis=0)  # (2, Nk, Nb)
+        both = np.stack([eigenvalues_up, eigenvalues_dn], axis=0)  # (2, Nk, Nb, 2)
     else:
-        return eigenvalues_up[np.newaxis, ...]                      # (1, Nk, Nb)
+        both = eigenvalues_up[np.newaxis, ...]                      # (1, Nk, Nb, 2)
+    if both.shape[-1] < 2:                       # energies written without occupations
+        return (both[..., 0], None) if occupations else both[..., 0]
+    return (both[..., 0], both[..., 1]) if occupations else both[..., 0]
+
+
+def _parse_nelect(root) -> float | None:
+    """NELECT, the number of electrons, from the run's parameters."""
+    for item in root.iter("i"):
+        if item.get("name") == "NELECT":
+            try:
+                return float(item.text.split()[0])
+            except (AttributeError, IndexError, ValueError):
+                return None
+    return None
 
 
 def _parse_spin_type(root) -> SpinType:

@@ -115,3 +115,25 @@ def test_single_band_index_is_accepted():
                        window=0.15)
     assert len(fit.branches) == 1
     assert fit.branches[0].alpha_R == pytest.approx(ref["alpha"], rel=1e-4)
+
+
+def test_a_valence_pair_rises_to_its_maxima_and_is_fitted_as_vbm():
+    """The VBM split mirrors the CBM one: the same numbers, with E -> -E."""
+    bs, hs, ref = make_rashba_bands()
+    bs.eigenvalues = -bs.eigenvalues[:, :, ::-1]      # upper branch is now the split one
+    fit = rashba_split(bs, (0, 1), hs_kindex=hs, toward_kindex=len(bs.k_points) - 1,
+                       window=0.15, band_edge="vbm")
+
+    split = fit.rashba
+    assert split is not None and split.band_index == 1
+    assert split.alpha_R == pytest.approx(ref["alpha"], rel=1e-4)
+    assert split.k0 == pytest.approx(ref["k0"], rel=1e-4)
+    assert split.E_R == pytest.approx(ref["E_R"], rel=1e-4)
+    assert split.eff_mass == pytest.approx(ref["eff_mass"], rel=1e-4)   # hole mass
+
+    d = to_chiral_descriptors(fit, "vbm")
+    assert d.rashba_coeff_vbm == pytest.approx(ref["alpha"], rel=1e-4)
+
+    # read as a conduction pair it has no minimum to report
+    assert rashba_split(bs, (0, 1), hs_kindex=hs, toward_kindex=len(bs.k_points) - 1,
+                        window=0.15).rashba is None
