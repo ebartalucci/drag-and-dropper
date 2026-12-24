@@ -65,6 +65,7 @@ _EXPORTS = {
     # electronic structure
     "band_edges": ("d2d.analysers.band_edges", "band_edges"),
     "rashba_split": ("d2d.analysers.rashba", "rashba_split"),
+    "find_rashba": ("d2d.analysers.rashba", "find_rashba"),
     "spin_texture": ("d2d.analysers.spin_texture", "spin_texture"),
 
     # figures (need matplotlib; molecule_html needs nothing)

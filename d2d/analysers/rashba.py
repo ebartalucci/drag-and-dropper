@@ -11,6 +11,13 @@ that point. This measures that split off a core BandStructure and nothing else::
     print(fit.summary())
     descriptors = to_chiral_descriptors(fit, band_edge="cbm")
 
+or, without saying where, let `find_rashba` look at every high-symmetry point
+and direction of the path at both band edges::
+
+    found = find_rashba(electronic_structure)
+    print(found.summary())                 # every split, flagged where doubtful
+    best = found.best("cbm")               # .cut 'Γ→Z', .split.alpha_R, ...
+
 For each branch it fits a parabola  E = a k^2 + b k + c  to the eigenvalues in a
 small window along one cut through the high-symmetry point, and reads off the
 three numbers everyone quotes:
@@ -271,3 +278,320 @@ def to_chiral_descriptors(fit: RashbaFit, band_edge: str = "cbm",
         "window": fit.window,
     }
     return d
+
+
+# --- finding where to fit ----------------------------------------------------
+#
+# A Rashba split lives where spin-degenerate bands (Kramers degeneracy, so a
+# time-reversal-invariant point - Gamma, X, Z, ... - in an SOC run) start to
+# separate, at a band edge. So: go to every high-symmetry point of the path,
+# take the bands at the edge that are degenerate there - a pair, or a quartet
+# when the cell holds two symmetry-related layers and every branch is itself
+# doubled - and fit each direction out of it with a window sized from the dip
+# the data shows. A cut is a split only if the branches part: some dip, the
+# others do not. Branches that all dip together are a band minimum off the
+# point, not a spin split, and are flagged as such.
+# Every cut is kept: in a chiral (non-centrosymmetric) cell the split depends
+# on the direction - Rashba and Dresselhaus terms mix - and that anisotropy is
+# worth having, not averaging away.
+
+@dataclass
+class RashbaCandidate:
+    """One cut the search fitted: a point, a direction, a band edge."""
+    edge: str                 # 'cbm' or 'vbm'
+    hs_label: str             # where the pair is degenerate, e.g. 'Γ'
+    toward_label: str         # the next labelled point that way, e.g. 'Z'
+    hs_kindex: int            # index along the path (as rashba_split takes it)
+    toward_kindex: int
+    band_indices: tuple
+    from_edge: float          # eV, how far the crossing lies from the band edge
+    fit: RashbaFit
+    flags: list = field(default_factory=list)   # why to look twice at it
+
+    @property
+    def split(self) -> "BranchFit | None":
+        return self.fit.rashba
+
+    @property
+    def cut(self) -> str:
+        return f"{self.hs_label}→{self.toward_label}"
+
+
+@dataclass
+class RashbaSearch:
+    """Every cut `find_rashba` fitted, the largest split first per edge."""
+    candidates: list = field(default_factory=list)   # list[RashbaCandidate]
+    edges: dict = field(default_factory=dict)        # {'vbm': eV, 'cbm': eV}
+    edge_bands: dict = field(default_factory=dict)   # {'cbm': n, 'vbm': n - 1}
+
+    def best(self, edge: str = "cbm") -> "RashbaCandidate | None":
+        """The largest clean split at `edge`, or None if there is none."""
+        found = [c for c in self.candidates
+                 if c.edge == edge and c.split is not None and not c.flags]
+        found = found or [c for c in self.candidates
+                          if c.edge == edge and c.split is not None
+                          and NOT_A_SPLIT not in c.flags]
+        return max(found, key=lambda c: c.split.E_R) if found else None
+
+    def table(self) -> list[dict]:
+        """One plain row per cut, for a DataFrame or a CSV."""
+        rows = []
+        for c in self.candidates:
+            s = c.split
+            rows.append({
+                "edge": c.edge, "cut": c.cut, "bands": c.band_indices,
+                "alpha_R": s.alpha_R if s else 0.0,
+                "k0": s.k0 if s else 0.0,
+                "E_R_meV": s.E_R * 1e3 if s else 0.0,
+                "m_eff": s.eff_mass if s else float("nan"),
+                "rms_meV": s.rms_residual * 1e3 if s else float("nan"),
+                "window": c.fit.window, "from_edge_eV": c.from_edge,
+                "flags": ", ".join(c.flags),
+            })
+        return rows
+
+    def summary(self, everything: bool = False) -> str:
+        """A table of the splits found; `everything` adds the cuts with none."""
+        shown = [c for c in self.candidates if everything or c.split is not None]
+        lines = [f"{'edge':4} {'cut':8} {'alpha_R':>8} {'k0':>8} {'E_R':>7} "
+                 f"{'m*':>6}  flags",
+                 f"{'':4} {'':8} {'eV·Å':>8} {'1/Å':>8} {'meV':>7} {'m_e':>6}"]
+        for c in shown:
+            s = c.split
+            if s is None:
+                lines.append(f"{c.edge:4} {c.cut:8} {'no split':>8}"
+                             f"{'':26}  {', '.join(c.flags)}")
+                continue
+            lines.append(f"{c.edge:4} {c.cut:8} {s.alpha_R:8.3f} {s.k0:+8.4f} "
+                         f"{s.E_R * 1e3:7.1f} {s.eff_mass:6.3f}  {', '.join(c.flags)}")
+        hidden = len(self.candidates) - len(shown)
+        if hidden:
+            lines.append(f"({hidden} more cut(s) with no split: summary(everything=True))")
+        return "\n".join(lines)
+
+
+def find_rashba(source, *, n_electrons: float | None = None,
+                spin_type=None, edges=("cbm", "vbm"),
+                max_window: float = 0.3, degeneracy: float = 0.01,
+                near_edge: float = 0.3, spin: int = 0) -> RashbaSearch:
+    """
+    Find and fit the Rashba splits of a band structure, without being told where.
+
+    Parameters
+    ----------
+    source      : an ElectronicStructure (its electron count, spin type and
+                  Fermi level are used) or a BandStructure. It must be an SOC /
+                  noncollinear run: without spin-orbit coupling there is no
+                  spin split to find.
+    n_electrons : to place the gap when the run has no occupations and no
+                  Fermi level.
+    edges       : which band edges to look at.
+    max_window  : the widest a fit may reach along a cut, 1/A.
+    degeneracy  : how close (eV) bands must lie at a point to count as one
+                  degenerate multiplet there (Kramers pairs are exact; the
+                  default also takes in the few-meV splitting between layers).
+    near_edge   : how far (eV) from the band edge a crossing may lie and
+                  still be called that edge's split.
+
+    Returns
+    -------
+    RashbaSearch: every point x direction x edge fitted (`.summary()`,
+    `.table()`), and `.best('cbm')` / `.best('vbm')` for the largest clean
+    split at each edge.
+    """
+    bands = getattr(source, "band_structure", source)
+    if bands is None:
+        raise ValueError("this run has no band structure to look for a Rashba split in")
+    if not isinstance(bands, BandStructure):
+        raise TypeError("find_rashba takes an ElectronicStructure or a BandStructure")
+    n_electrons = n_electrons if n_electrons is not None else getattr(source, "n_electrons", None)
+    spin_type = spin_type if spin_type is not None else getattr(source, "spin_type", None)
+    fermi = getattr(source, "fermi_level", None)
+    fermi = fermi if fermi is not None else bands.fermi_level
+
+    from d2d.core.electronic import SpinType
+    if spin_type is not None and spin_type != SpinType.NONCOLLINEAR:
+        raise ValueError(
+            f"a Rashba split needs a spin-orbit (noncollinear) run; this one is "
+            f"{getattr(spin_type, 'name', spin_type)}")
+
+    kdist = _k_axis(bands)
+    eig = np.asarray(bands.eigenvalues, dtype=float)
+    on_path = (np.flatnonzero(np.asarray(bands.path_mask))
+               if bands.path_mask is not None else np.arange(eig.shape[1]))
+    eig = eig[:, on_path, :][spin]                              # (Nk_path, Nb)
+    if eig.shape[0] != len(kdist):
+        raise ValueError("k-axis and eigenvalues disagree; build the k-path first")
+    points = np.asarray(bands.k_points, dtype=float)[on_path]
+    breaks = set(bands.segment_breaks or [0])
+    n_k = len(kdist)
+
+    # the gap: the first band whose top lies above the middle of it
+    middle = _gap_middle(bands, n_electrons, spin_type, fermi)
+    n_occ = int(np.sum(eig.max(axis=0) < middle))
+    if n_occ == 0 or n_occ >= eig.shape[1]:
+        raise ValueError("could not place the gap among these bands")
+    edge_energy = {"vbm": float(eig[:, n_occ - 1].max()),
+                   "cbm": float(eig[:, n_occ].min())}
+    edge_band = {"cbm": n_occ, "vbm": n_occ - 1}
+    curve = {"cbm": 1, "vbm": -1}
+
+    labels = _path_labels(bands, on_path, breaks, n_k)
+    search = RashbaSearch(edges=edge_energy,
+                          edge_bands={e: edge_band[e] for e in edges})
+
+    for edge in edges:
+        for p in sorted(labels):
+            pair = _multiplet(eig[p], edge_band[edge], curve[edge], degeneracy)
+            if len(pair) < 2:
+                continue                         # nothing degenerate to split
+            E_cross = float(eig[p, list(pair)].mean())
+            from_edge = abs(E_cross - edge_energy[edge])
+            if from_edge > near_edge:
+                continue
+            for step in (1, -1):
+                # forward needs the next point on the same segment; backward
+                # leaves from a point that does not open a segment
+                if step > 0 and (p + 1 >= n_k or p + 1 in breaks):
+                    continue
+                if step < 0 and (p - 1 < 0 or p in breaks):
+                    continue
+                arm = _arm_indices(kdist, p, p + step, max_window, breaks)
+                window, flags = _window_from_dip(kdist, eig, arm, p, pair,
+                                                 curve[edge], max_window)
+                if window is None:
+                    continue                     # neither branch moves that way
+                try:
+                    fit = rashba_split(bands, pair, p, p + step, window=window,
+                                       spin=spin, band_edge=edge)
+                except ValueError:
+                    continue
+                split = fit.rashba
+                if split is not None and not _parts(eig, kdist, arm, p, fit,
+                                                    split, curve[edge]):
+                    flags.append(NOT_A_SPLIT)
+                if split is not None:
+                    if abs(split.k0) > 0.9 * window:
+                        flags.append("vertex at window edge")
+                    if split.rms_residual > 0.25 * max(split.E_R, 1e-6):
+                        flags.append("poor parabola")
+                    if split.n_points < 5:
+                        flags.append("few k-points")
+                    if split.E_R < 1e-3:
+                        flags.append("E_R below 1 meV")
+                search.candidates.append(RashbaCandidate(
+                    edge=edge, hs_label=labels[p],
+                    toward_label=_next_label(labels, p, step, n_k, breaks),
+                    hs_kindex=p, toward_kindex=p + step, band_indices=pair,
+                    from_edge=from_edge, fit=fit, flags=flags))
+
+    search.candidates.sort(key=lambda c: (c.edge != "cbm",
+                                          -(c.split.E_R if c.split else -1.0)))
+    return search
+
+
+NOT_A_SPLIT = "branches do not part"
+
+
+def _parts(eig, kdist, arm, p, fit, split, curve) -> bool:
+    """
+    Whether the branches actually part along the cut, as a spin split does.
+
+    Two branches E0 + a k^2 -/+ alpha k are 2 alpha k0 = 4 E_R apart at the
+    vertex. A band whose minimum merely sits off the point - every branch
+    dipping together, or a flat band drifting a few meV - does not part; this
+    asks for 70% of that opening beyond what the branches had at the point
+    (on (R-MBA)2PbI4 the real splits open by 0.86-1.2 x 4 E_R, the spurious
+    ones by 0.5 or less).
+    """
+    others = [b.band_index for b in fit.branches
+              if not b.has_extremum or b.E_R < 0.5 * split.E_R]
+    if not others:
+        return False
+    target = kdist[p] + split.k0
+    i = min(arm, key=lambda j: abs(kdist[j] - target))
+    def gap(j):                    # how far the others sit beyond the dipping one
+        return min((eig[j, o] - eig[j, split.band_index]) * curve for o in others)
+    return gap(i) - gap(p) >= 0.7 * 4 * split.E_R
+
+
+def _multiplet(energies, first, away, degeneracy) -> tuple:
+    """
+    The bands degenerate with band `first` at one k-point, going `away` from
+    the gap (+1 up for a CBM, -1 down for a VBM): (n, n+1, ...) in order.
+    """
+    found = [first]
+    band = first + away
+    while 0 <= band < len(energies) and abs(energies[band] - energies[first]) <= degeneracy:
+        found.append(band)
+        band += away
+    return tuple(sorted(found))
+
+
+def _gap_middle(bands, n_electrons, spin_type, fermi) -> float:
+    """An energy inside the gap: from the band edges, else the Fermi level."""
+    from d2d.analysers.band_edges import band_edges
+    try:
+        found = band_edges(bands, n_electrons=n_electrons, spin_type=spin_type)
+        if found.gap > 0:
+            return 0.5 * (found.vbm + found.cbm)
+    except ValueError:
+        pass
+    if fermi is not None:
+        return float(fermi)
+    raise ValueError("no occupations, electron count or Fermi level to place "
+                     "the gap with: pass n_electrons")
+
+
+def _path_labels(bands, on_path, breaks, n_k) -> dict:
+    """{path index: label} for the high-symmetry points along the path."""
+    labels = {}
+    for p, index in enumerate(on_path):
+        name = (bands.k_labels or {}).get(int(index))
+        if name:
+            labels[p] = str(name)
+    if not labels:          # no labels: the ends of the path's segments
+        ends = set(breaks) | {b - 1 for b in breaks if b > 0} | {0, n_k - 1}
+        labels = {p: f"k#{p}" for p in sorted(ends) if 0 <= p < n_k}
+    return labels
+
+
+def _next_label(labels, p, step, n_k, breaks) -> str:
+    """The next labelled point from `p` going `step`, on the same segment."""
+    i = p + step
+    while 0 <= i < n_k:
+        if i in labels:
+            return labels[i]
+        if (step > 0 and i + 1 in breaks) or (step < 0 and i in breaks):
+            break
+        i += step
+    return f"k#{i - step}"
+
+
+def _window_from_dip(kdist, eig, arm, p, pair, curve, max_window):
+    """
+    A fit window sized from the data: about twice as far out as the branch
+    extremum lies, and never fewer than five points. None when neither branch
+    moves toward an extremum along this arm.
+    """
+    flags = []
+    if len(arm) < 3:
+        return None, flags
+    arm = arm if arm[0] == p else arm[::-1]          # start at the HS point
+    far = np.abs(kdist[arm] - kdist[p])
+    best, where = 0.0, None
+    for band in pair:
+        energies = eig[arm, band] * curve            # a VBM is a CBM upside down
+        i = int(np.argmin(energies))
+        depth = float(energies[0] - energies[i])
+        if depth > best:
+            best, where = depth, i
+    if where is None or where == 0:
+        return None, flags
+    if where == len(arm) - 1:
+        flags.append("extremum beyond max_window")
+        return float(max_window), flags
+    window = 2.0 * far[where]
+    if len(arm) >= 5:
+        window = max(window, float(far[min(4, len(arm) - 1)]))
+    return float(min(window, max_window)), flags
